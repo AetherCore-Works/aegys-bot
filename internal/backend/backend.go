@@ -70,6 +70,24 @@ type EvolutionBackend interface {
 	DecideProposal(ctx context.Context, proposalID string, approve bool) (string, error)
 }
 
+// OutboxFileInfo describes a downloadable file in the backend outbox.
+type OutboxFileInfo struct {
+	Name  string  `json:"name"`
+	Size  int64   `json:"size"`
+	Mtime float64 `json:"mtime"`
+}
+
+// OutboxBackend is an optional extension for listing and downloading outbox attachments.
+type OutboxBackend interface {
+	ListOutbox(ctx context.Context) ([]OutboxFileInfo, error)
+	DownloadOutboxFile(ctx context.Context, filename string) ([]byte, string, error)
+}
+
+// CockpitBackend is an optional extension for fetching host/container telemetry.
+type CockpitBackend interface {
+	CockpitOverview(ctx context.Context) (map[string]any, error)
+}
+
 // NewFromConfig instantiates the configured AI backend.
 func NewFromConfig(cfg config.Settings) (AIBackend, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.AIBackend)) {

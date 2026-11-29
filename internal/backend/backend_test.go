@@ -191,3 +191,45 @@ func TestAgyGatewayEvolutionEndpoints(t *testing.T) {
 		t.Fatalf("DecideProposal reject failed: msg=%q err=%v", msg, err)
 	}
 }
+
+func TestAgyGatewayOutboxAndCockpit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/outbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"files": []map[string]any{{"name": "chart.png", "size": 1024, "mtime": 1.0}},
+			})
+		case "/api/outbox/chart.png":
+			w.Header().Set("Content-Type", "image/png; charset=binary")
+			_, _ = w.Write([]byte("png-data"))
+		case "/api/cockpit/overview":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"host": "CachyCore", "cpu_pct": 12.5, "docker_available": true, "containers": []any{"a", "b"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	gw := NewAgyGateway(srv.URL, "tok-1")
+
+	files, err := gw.ListOutbox(context.Background())
+	if err != nil || len(files) != 1 || files[0].Name != "chart.png" {
+		t.Fatalf("ListOutbox failed: files=%+v err=%v", files, err)
+	}
+	data, ct, err := gw.DownloadOutboxFile(context.Background(), "chart.png")
+	if err != nil || string(data) != "png-data" || ct != "image/png" {
+		t.Fatalf("DownloadOutboxFile failed: data=%q ct=%q err=%v", string(data), ct, err)
+	}
+	for _, bad := range []string{"", ".", "..", "../secret", "a/b.txt", `a\b.txt`} {
+		if _, _, err := gw.DownloadOutboxFile(context.Background(), bad); err == nil {
+			t.Fatalf("expected path traversal rejection for %q", bad)
+		}
+	}
+
+	ov, err := gw.CockpitOverview(context.Background())
+	if err != nil || ov["host"] != "CachyCore" {
+		t.Fatalf("CockpitOverview failed: ov=%+v err=%v", ov, err)
+	}
+}

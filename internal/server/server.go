@@ -105,6 +105,20 @@ func (s *Server) Routes() *http.ServeMux {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
 		}
+		for _, name := range res.OutboxFiles {
+			data, mimeType, err := s.Router.DownloadOutboxFile(r.Context(), name)
+			if err != nil {
+				log.Printf("[whatsapp] outbox download %q failed: %v", name, err)
+				continue
+			}
+			if err := s.Registry.SendFile(r.Context(), "whatsapp", msg.ChatID, channels.FileAttachment{
+				Filename: name,
+				MimeType: mimeType,
+				Data:     data,
+			}); err != nil {
+				log.Printf("[whatsapp] outbox sendFile %q failed: %v", name, err)
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": res.Path})
 	})
 

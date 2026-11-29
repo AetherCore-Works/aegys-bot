@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -66,6 +68,65 @@ func (a *Adapter) Platform() string { return "telegram" }
 // Send delivers a formatted outbound notification to a Telegram chat ID.
 func (a *Adapter) Send(ctx context.Context, recipient, text string) error {
 	return a.sendWithButtons(ctx, recipient, text, nil)
+}
+
+// SendFile uploads an image (sendPhoto) or document (sendDocument) to a Telegram chat ID.
+func (a *Adapter) SendFile(ctx context.Context, recipient string, file channels.FileAttachment) error {
+	if a.Token == "" {
+		return fmt.Errorf("TELEGRAM_BOT_TOKEN not configured")
+	}
+	method := "sendDocument"
+	field := "document"
+	lowerMime := strings.ToLower(file.MimeType)
+	if strings.HasPrefix(lowerMime, "image/") && !strings.Contains(lowerMime, "svg") {
+		method = "sendPhoto"
+		field = "photo"
+	}
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if err := mw.WriteField("chat_id", recipient); err != nil {
+		return err
+	}
+	if caption := strings.TrimSpace(file.Caption); caption != "" {
+		if len(caption) > 1024 {
+			caption = caption[:1024]
+		}
+		if err := mw.WriteField("caption", caption); err != nil {
+			return err
+		}
+	}
+	filename := strings.TrimSpace(file.Filename)
+	if filename == "" {
+		filename = "attachment.bin"
+	}
+	part, err := mw.CreateFormFile(field, filename)
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(file.Data); err != nil {
+		return err
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+
+	endpoint := fmt.Sprintf("%s/bot%s/%s", strings.TrimRight(a.BaseURL, "/"), a.Token, method)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("telegram %s failed (%d): %s", method, resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	return nil
 }
 
 func (a *Adapter) sendWithButtons(ctx context.Context, chatID, text string, buttons []router.ActionButton) error {
@@ -147,6 +208,40 @@ func (a *Adapter) answerCallback(ctx context.Context, callbackID string) {
 	}
 }
 
+func (a *Adapter) sendTyping(ctx context.Context, chatID string) {
+	if a.Token == "" || chatID == "" {
+		return
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/sendChatAction", strings.TrimRight(a.BaseURL, "/"), a.Token)
+	_, _, _ = a.postSendMessage(ctx, endpoint, map[string]any{
+		"chat_id": chatID,
+		"action":  "typing",
+	})
+}
+
+func (a *Adapter) startTypingLoop(ctx context.Context, chatID string) func() {
+	typingCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.sendTyping(typingCtx, chatID)
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-typingCtx.Done():
+				return
+			case <-ticker.C:
+				a.sendTyping(typingCtx, chatID)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 // HandleUpdate processes a single Telegram Update (from webhook or long-polling).
 func (a *Adapter) HandleUpdate(ctx context.Context, u Update) error {
 	var msg router.InboundMessage
@@ -172,11 +267,35 @@ func (a *Adapter) HandleUpdate(ctx context.Context, u Update) error {
 		return nil
 	}
 
+	var stopTyping func()
+	if a.Router.IsAllowed("telegram", msg.UserID, msg.IsDM) {
+		stopTyping = a.startTypingLoop(ctx, msg.ChatID)
+	}
 	res := a.Router.Handle(ctx, msg)
+	if stopTyping != nil {
+		stopTyping()
+	}
 	if !res.Allowed {
 		return nil
 	}
-	return a.sendWithButtons(ctx, msg.ChatID, res.Text, res.Buttons)
+	if err := a.sendWithButtons(ctx, msg.ChatID, res.Text, res.Buttons); err != nil {
+		return err
+	}
+	for _, name := range res.OutboxFiles {
+		data, mimeType, err := a.Router.DownloadOutboxFile(ctx, name)
+		if err != nil {
+			log.Printf("[telegram] outbox download %q failed: %v", name, err)
+			continue
+		}
+		if err := a.SendFile(ctx, msg.ChatID, channels.FileAttachment{
+			Filename: name,
+			MimeType: mimeType,
+			Data:     data,
+		}); err != nil {
+			log.Printf("[telegram] outbox sendFile %q failed: %v", name, err)
+		}
+	}
+	return nil
 }
 
 // StartPolling runs a resilient Telegram getUpdates loop until ctx is cancelled.

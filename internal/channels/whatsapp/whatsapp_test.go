@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 )
 
 func TestEvolutionProviderParseAndSend(t *testing.T) {
@@ -34,5 +36,57 @@ func TestEvolutionProviderParseAndSend(t *testing.T) {
 	}
 	if gotPath != "/message/sendText/aegys" || gotNumber != "5500999990000" || gotText != "*OK*\n*Aegys* ready" {
 		t.Fatalf("unexpected send payload: path=%q number=%q text=%q", gotPath, gotNumber, gotText)
+	}
+}
+
+func TestWhatsAppProvidersSendMedia(t *testing.T) {
+	var evoPath, evoMediaType, evoFile string
+	var genFile, genRecipient string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/message/sendMedia/aegys":
+			evoPath = r.URL.Path
+			var body struct {
+				Mediatype string `json:"mediatype"`
+				FileName  string `json:"fileName"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			evoMediaType = body.Mediatype
+			evoFile = body.FileName
+		case "/generic":
+			var body struct {
+				Recipient string `json:"recipient"`
+				Filename  string `json:"filename"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			genRecipient = body.Recipient
+			genFile = body.Filename
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	evo := NewEvolutionProvider(srv.URL, "aegys", "test-key")
+	if err := evo.SendMedia(context.Background(), "5500999990000", channels.FileAttachment{
+		Filename: "pic.png",
+		MimeType: "image/png",
+		Data:     []byte("img"),
+	}); err != nil {
+		t.Fatalf("Evolution SendMedia failed: %v", err)
+	}
+	if evoPath != "/message/sendMedia/aegys" || evoMediaType != "image" || evoFile != "pic.png" {
+		t.Fatalf("unexpected evolution media payload: path=%q type=%q file=%q", evoPath, evoMediaType, evoFile)
+	}
+
+	gen := NewGenericWebhookProvider(srv.URL+"/generic", "tok")
+	if err := gen.SendMedia(context.Background(), "5500999990000", channels.FileAttachment{
+		Filename: "doc.pdf",
+		MimeType: "application/pdf",
+		Data:     []byte("pdf"),
+	}); err != nil {
+		t.Fatalf("Generic SendMedia failed: %v", err)
+	}
+	if genRecipient != "5500999990000" || genFile != "doc.pdf" {
+		t.Fatalf("unexpected generic media payload: recipient=%q file=%q", genRecipient, genFile)
 	}
 }

@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -127,5 +130,70 @@ func TestDiscordInteractionUnauthorizedEphemeral(t *testing.T) {
 
 	if gotType != 4 || gotFlags != 64 {
 		t.Fatalf("expected ephemeral rejection (type=4, flags=64), got type=%v flags=%v", gotType, gotFlags)
+	}
+}
+
+type fakeOutboxBackend struct {
+	*backend.Mock
+}
+
+func (f *fakeOutboxBackend) ListOutbox(_ context.Context) ([]backend.OutboxFileInfo, error) {
+	return []backend.OutboxFileInfo{{Name: "report.txt", Size: 11}}, nil
+}
+
+func (f *fakeOutboxBackend) DownloadOutboxFile(_ context.Context, filename string) ([]byte, string, error) {
+	time.Sleep(25 * time.Millisecond)
+	return []byte("hello world"), "text/plain", nil
+}
+
+func (f *fakeOutboxBackend) Ask(ctx context.Context, req backend.AskRequest) (backend.AskResponse, error) {
+	time.Sleep(25 * time.Millisecond)
+	return f.Mock.Ask(ctx, req)
+}
+
+func TestDiscordSendChannelFileAndOutboxDelivery(t *testing.T) {
+	var mu sync.Mutex
+	var multipartSeen bool
+	var typingSeen bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/channels/c-1/typing":
+			typingSeen = true
+		case r.Method == http.MethodPost && r.URL.Path == "/channels/c-1/messages":
+			if strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
+				multipartSeen = true
+			}
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"msg-1"}`))
+	}))
+	defer srv.Close()
+
+	guard := rbac.New([]string{"discord:u-admin"}, nil, true)
+	rt := router.New("Aegys", guard, &fakeOutboxBackend{Mock: backend.NewMock()}, nil)
+	adapter := NewAdapter("test-tok", "app-1", "", rt)
+	adapter.APIBase = srv.URL
+
+	if err := adapter.SendChannelFile(context.Background(), "c-1", channels.FileAttachment{
+		Filename: "direct.txt",
+		MimeType: "text/plain",
+		Caption:  "Direct",
+		Data:     []byte("abc"),
+	}); err != nil {
+		t.Fatalf("SendChannelFile failed: %v", err)
+	}
+	if !multipartSeen {
+		t.Fatal("expected multipart upload on SendChannelFile")
+	}
+
+	multipartSeen = false
+	evRaw := json.RawMessage(`{"channel_id":"c-1","content":"/outbox report.txt","author":{"id":"u-admin","bot":false}}`)
+	adapter.handleMessageCreate(context.Background(), evRaw)
+	aiRaw := json.RawMessage(`{"channel_id":"c-1","content":"hello","author":{"id":"u-admin","bot":false}}`)
+	adapter.handleMessageCreate(context.Background(), aiRaw)
+	if !typingSeen || !multipartSeen {
+		t.Fatalf("expected typing and outbox multipart delivery, got typing=%v multipart=%v", typingSeen, multipartSeen)
 	}
 }

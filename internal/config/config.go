@@ -55,6 +55,10 @@ type Settings struct {
 	EvolutionAPIKey         string
 	WhatsAppGenericSendURL  string
 	WhatsAppGenericAuthTok  string
+
+	// Optional Disbox integration
+	DisboxURL      string
+	DisboxAPIToken string
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -110,6 +114,9 @@ func Load(dotenvPath string) Settings {
 		EvolutionAPIKey:        strings.TrimSpace(os.Getenv("EVOLUTION_API_KEY")),
 		WhatsAppGenericSendURL: strings.TrimRight(strings.TrimSpace(os.Getenv("WHATSAPP_GENERIC_SEND_URL")), "/"),
 		WhatsAppGenericAuthTok: strings.TrimSpace(os.Getenv("WHATSAPP_GENERIC_AUTH_TOKEN")),
+
+		DisboxURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("DISBOX_URL")), "/"),
+		DisboxAPIToken: strings.TrimSpace(os.Getenv("DISBOX_API_TOKEN")),
 	}
 }
 

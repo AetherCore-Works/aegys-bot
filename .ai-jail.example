@@ -1,0 +1,23 @@
+# Example configuration for akitaonrails/ai-jail
+# Copy to .ai-jail (untracked) or run: ai-jail --config .ai-jail.example <agent-cmd>
+# Isolates AI coding agents to this repository directory on Linux (bubblewrap) / macOS.
+
+[sandbox]
+allow_network = false
+allow_git = true
+read_only_home = true
+
+[mounts]
+rw = ["."]
+ro = ["/usr", "/lib", "/lib64", "/bin", "/etc/ssl"]
+
+[deny]
+paths = [
+  "~/.ssh",
+  "~/.gnupg",
+  "~/.aws",
+  "~/.config/gcloud",
+  "~/.docker",
+  ".env",
+  ".env.*",
+]

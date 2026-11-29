@@ -18,6 +18,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/telegram"
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/whatsapp"
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
+	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 	"github.com/AetherCore-Works/aegys-bot/internal/server"
@@ -55,6 +56,9 @@ func main() {
 		if err := rt.SetSessionStore(cfg.SessionStorePath); err != nil {
 			log.Printf("[aegys] warning: session store init failed (%s): %v", cfg.SessionStorePath, err)
 		}
+	}
+	if cfg.DisboxURL != "" {
+		rt.SetDisbox(disbox.NewClient(cfg.DisboxURL, cfg.DisboxAPIToken))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

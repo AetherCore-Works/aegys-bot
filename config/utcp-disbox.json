@@ -1,0 +1,48 @@
+{
+  "manual_version": "1.0.0",
+  "utcp_version": "0.1.0",
+  "name": "disbox",
+  "description": "Direct REST endpoints for Disbox media/torrent manager (zero MCP wrapper overhead).",
+  "base_url": "${DISBOX_URL}",
+  "auth": {
+    "type": "bearer",
+    "token": "${DISBOX_API_TOKEN}"
+  },
+  "openapi_spec": "/openapi.yaml",
+  "tools": [
+    {
+      "name": "disbox.history",
+      "description": "List recent downloads and statuses.",
+      "method": "GET",
+      "path": "/v1/history"
+    },
+    {
+      "name": "disbox.progress",
+      "description": "Poll live progress for comma-separated link tokens.",
+      "method": "GET",
+      "path": "/v1/progress",
+      "query_params": ["tokens"]
+    },
+    {
+      "name": "disbox.search",
+      "description": "Search media, anime, or torrents by query and optional type.",
+      "method": "GET",
+      "path": "/v1/search",
+      "query_params": ["query", "type"]
+    },
+    {
+      "name": "disbox.add_torrent",
+      "description": "Queue a magnet link download.",
+      "method": "POST",
+      "path": "/v1/add-torrent",
+      "body_schema": { "link": "string (magnet URI)" }
+    },
+    {
+      "name": "disbox.add_webdl",
+      "description": "Queue a direct web/hoster URL download.",
+      "method": "POST",
+      "path": "/v1/add-webdl",
+      "body_schema": { "url": "string" }
+    }
+  ]
+}

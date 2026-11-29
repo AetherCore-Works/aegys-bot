@@ -3,6 +3,8 @@ package router
 import (
 	"context"
 	"fmt"
+	"log"
+	"maps"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -48,6 +50,7 @@ type Router struct {
 
 	mu       sync.RWMutex
 	sessions map[string]string // "platform:chatID" -> conversationID
+	store    *SessionStore
 }
 
 // New creates a Hybrid Router backed by an RBAC Guard, an AI backend, and optional custom commands.
@@ -558,14 +561,50 @@ func (r *Router) getSession(platform, chatID string) string {
 	return r.sessions[sessionKey(platform, chatID)]
 }
 
+// SetSessionStore attaches an atomic JSON SessionStore and loads existing sessions from disk.
+func (r *Router) SetSessionStore(path string) error {
+	st := NewSessionStore(strings.TrimSpace(path))
+	loaded, err := st.Load()
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.store = st
+	maps.Copy(r.sessions, loaded)
+	r.mu.Unlock()
+	return nil
+}
+
 func (r *Router) setSession(platform, chatID, convID string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.sessions[sessionKey(platform, chatID)] = convID
+	st := r.store
+	var snapshot map[string]string
+	if st != nil {
+		snapshot = make(map[string]string, len(r.sessions))
+		maps.Copy(snapshot, r.sessions)
+	}
+	r.mu.Unlock()
+	if st != nil {
+		if err := st.Save(snapshot); err != nil {
+			log.Printf("[router] session store save failed: %v", err)
+		}
+	}
 }
 
 func (r *Router) resetSession(platform, chatID string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	delete(r.sessions, sessionKey(platform, chatID))
+	st := r.store
+	var snapshot map[string]string
+	if st != nil {
+		snapshot = make(map[string]string, len(r.sessions))
+		maps.Copy(snapshot, r.sessions)
+	}
+	r.mu.Unlock()
+	if st != nil {
+		if err := st.Save(snapshot); err != nil {
+			log.Printf("[router] session store save failed: %v", err)
+		}
+	}
 }

@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -174,5 +175,55 @@ func TestRouterOutboxAndCockpit(t *testing.T) {
 	cockpitRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/cockpit", IsDM: true})
 	if cockpitRes.Path != "fast" || !strings.Contains(cockpitRes.Text, "CachyCore") || !strings.Contains(cockpitRes.Text, "Docker Containers: `3`") {
 		t.Fatalf("unexpected /cockpit response: %+v", cockpitRes)
+	}
+}
+
+type convCapturingBackend struct {
+	lastSeenConvID string
+	nextConvID     string
+}
+
+func (c *convCapturingBackend) Name() string { return "fake-conv" }
+func (c *convCapturingBackend) Health(context.Context) (string, error) {
+	return "ok", nil
+}
+func (c *convCapturingBackend) Ask(_ context.Context, req backend.AskRequest) (backend.AskResponse, error) {
+	c.lastSeenConvID = req.ConversationID
+	return backend.AskResponse{Reply: "ok", ConversationID: c.nextConvID}, nil
+}
+
+func TestRouterSessionPersistenceAcrossRestarts(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "sessions.json")
+	guard := rbac.New([]string{"mock:admin"}, nil, true)
+	ctx := context.Background()
+
+	b1 := &convCapturingBackend{nextConvID: "conv-persisted-42"}
+	r1 := New("Aegys", guard, b1, nil)
+	if err := r1.SetSessionStore(storePath); err != nil {
+		t.Fatalf("SetSessionStore r1: %v", err)
+	}
+	_ = r1.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "hello", IsDM: true})
+
+	// New router instance simulating process restart
+	b2 := &convCapturingBackend{nextConvID: "conv-persisted-42"}
+	r2 := New("Aegys", guard, b2, nil)
+	if err := r2.SetSessionStore(storePath); err != nil {
+		t.Fatalf("SetSessionStore r2: %v", err)
+	}
+	_ = r2.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "follow up", IsDM: true})
+	if b2.lastSeenConvID != "conv-persisted-42" {
+		t.Fatalf("expected persisted conv id conv-persisted-42, got %q", b2.lastSeenConvID)
+	}
+
+	// /reset clears persisted session
+	_ = r2.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "/reset", IsDM: true})
+	b3 := &convCapturingBackend{nextConvID: "conv-new-99"}
+	r3 := New("Aegys", guard, b3, nil)
+	if err := r3.SetSessionStore(storePath); err != nil {
+		t.Fatalf("SetSessionStore r3: %v", err)
+	}
+	_ = r3.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "fresh", IsDM: true})
+	if b3.lastSeenConvID != "" {
+		t.Fatalf("expected empty conv id after /reset, got %q", b3.lastSeenConvID)
 	}
 }

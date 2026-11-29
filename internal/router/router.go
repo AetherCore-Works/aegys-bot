@@ -2,6 +2,8 @@ package router
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"maps"
@@ -28,6 +30,17 @@ type InboundMessage struct {
 type ActionButton struct {
 	Label   string `json:"label"`
 	Command string `json:"command"`
+	Row     int    `json:"row,omitempty"`
+}
+
+type pendingAction struct {
+	ID        string
+	Platform  string
+	UserID    string
+	ChatID    string
+	Kind      string
+	Summary   string
+	ExpiresAt time.Time
 }
 
 // Response is returned by the Router and formatted by each channel adapter.
@@ -50,6 +63,7 @@ type Router struct {
 
 	mu       sync.RWMutex
 	sessions map[string]string // "platform:chatID" -> conversationID
+	pending  map[string]pendingAction
 	store    *SessionStore
 }
 
@@ -76,6 +90,7 @@ func New(botName string, guard *rbac.Guard, ai backend.AIBackend, custom []Custo
 		ai:        ai,
 		custom:    cm,
 		sessions:  make(map[string]string),
+		pending:   make(map[string]pendingAction),
 	}
 }
 
@@ -133,8 +148,18 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 			return r.handleTasks(ctx, role)
 		case "/run":
 			return r.handleRunTask(ctx, role, arg)
+		case "/toggle":
+			return r.handleToggleTask(ctx, role, arg)
+		case "/tasklog":
+			return r.handleTaskLog(ctx, role, arg)
+		case "/newtask":
+			return r.handleNewTask(ctx, role, arg)
 		case "/wol":
-			return r.handleWakeHost(ctx, role)
+			return r.handleWakeHost(ctx, msg, role)
+		case "/confirm":
+			return r.handleConfirm(ctx, msg, role, arg)
+		case "/cancel":
+			return r.handleCancel(msg, role, arg)
 		case "/feedback":
 			return r.handleFeedback(ctx, msg, role, arg)
 		case "/evolution":
@@ -208,19 +233,151 @@ func (r *Router) handleTasks(ctx context.Context, role rbac.Role) Response {
 
 	var b strings.Builder
 	b.WriteString("## Scheduled Tasks\n")
-	buttons := make([]ActionButton, 0, len(tasks))
-	for _, t := range tasks {
+	buttons := make([]ActionButton, 0, min(len(tasks), 4)*3)
+	for i, t := range tasks {
 		state := "paused"
 		if t.Enabled {
 			state = "active"
 		}
-		b.WriteString(fmt.Sprintf("- `%s` — **%s** (`%s`, %s)\n", t.ID, t.Name, t.Schedule, state))
-		buttons = append(buttons, ActionButton{
-			Label:   "Run " + t.ID,
-			Command: "/run " + t.ID,
-		})
+		extra := state
+		if t.LastStatus != "" {
+			extra += ", last: `" + t.LastStatus + "`"
+		}
+		b.WriteString(fmt.Sprintf("- `%s` — **%s** (`%s`, %s)\n", t.ID, t.Name, t.Schedule, extra))
+		if i < 4 {
+			row := i + 1
+			toggleLabel := "▶ Ativar"
+			toggleCmd := "/toggle " + t.ID + " on"
+			if t.Enabled {
+				toggleLabel = "⏸ Pausar"
+				toggleCmd = "/toggle " + t.ID + " off"
+			}
+			buttons = append(buttons,
+				ActionButton{Label: "▶ Rodar", Command: "/run " + t.ID, Row: row},
+				ActionButton{Label: toggleLabel, Command: toggleCmd, Row: row},
+				ActionButton{Label: "📄 Log", Command: "/tasklog " + t.ID, Row: row},
+			)
+		}
 	}
 	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String()), Buttons: buttons}
+}
+
+func (r *Router) handleToggleTask(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/toggle")
+	}
+	fields := strings.Fields(strings.TrimSpace(arg))
+	if len(fields) != 2 {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/toggle <task-id> <on|off>`"}
+	}
+	var enabled bool
+	switch strings.ToLower(fields[1]) {
+	case "on", "enable", "true", "1":
+		enabled = true
+	case "off", "pause", "disable", "false", "0":
+		enabled = false
+	default:
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/toggle <task-id> <on|off>`"}
+	}
+	tm, ok := r.ai.(backend.TaskManagerBackend)
+	if !ok {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Backend `%s` does not support toggling tasks.", r.ai.Name())}
+	}
+	msg, err := tm.ToggleTask(ctx, fields[0], enabled)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Task toggle failed: %v", err)}
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: msg}
+}
+
+func (r *Router) handleTaskLog(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/tasklog")
+	}
+	taskID := strings.TrimSpace(arg)
+	if taskID == "" {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/tasklog <task-id>`"}
+	}
+	ops, ok := r.ai.(backend.OpsBackend)
+	if !ok {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Backend `%s` does not expose task logs.", r.ai.Name())}
+	}
+	tasks, err := ops.ListTasks(ctx)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to load task log: %v", err)}
+	}
+	for _, t := range tasks {
+		if t.ID != taskID {
+			continue
+		}
+		state := "paused"
+		if t.Enabled {
+			state = "active"
+		}
+		var b strings.Builder
+		b.WriteString(fmt.Sprintf("**Task `%s` — %s**\n", t.ID, t.Name))
+		b.WriteString(fmt.Sprintf("- Schedule: `%s` (%s)\n", t.Schedule, state))
+		if t.LastStatus != "" {
+			b.WriteString(fmt.Sprintf("- Last Status: `%s`\n", t.LastStatus))
+		}
+		if t.LastRunAt != "" {
+			b.WriteString(fmt.Sprintf("- Last Run: `%s`\n", t.LastRunAt))
+		}
+		if t.NextRunAt != "" {
+			b.WriteString(fmt.Sprintf("- Next Run: `%s`\n", t.NextRunAt))
+		}
+		if strings.TrimSpace(t.LastSummary) != "" {
+			b.WriteString(fmt.Sprintf("- Summary: %s\n", strings.TrimSpace(t.LastSummary)))
+		} else {
+			b.WriteString("- Summary: *(no run summary yet)*\n")
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Task `%s` not found.", taskID)}
+}
+
+func (r *Router) handleNewTask(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/newtask")
+	}
+	cronExpr, prompt, ok := parseNewTaskSpec(arg)
+	if !ok {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/newtask <5-field-cron> | <prompt>` (e.g. `/newtask 0 8 * * * | Morning briefing`)"}
+	}
+	tm, ok := r.ai.(backend.TaskManagerBackend)
+	if !ok {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Backend `%s` does not support creating tasks.", r.ai.Name())}
+	}
+	created, err := tm.CreateTask(ctx, cronExpr, prompt)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to create task: %v", err)}
+	}
+	return Response{
+		Allowed: true,
+		Path:    "fast",
+		Role:    role.String(),
+		Text:    fmt.Sprintf("Task `%s` (**%s**) created with schedule `%s`.", created.ID, created.Name, created.Schedule),
+	}
+}
+
+func parseNewTaskSpec(raw string) (cronExpr, prompt string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	if left, right, hasPipe := strings.Cut(trimmed, "|"); hasPipe {
+		cronFields := strings.Fields(strings.TrimSpace(left))
+		p := strings.TrimSpace(right)
+		if len(cronFields) != 5 || p == "" {
+			return "", "", false
+		}
+		return strings.Join(cronFields, " "), p, true
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) < 6 {
+		return "", "", false
+	}
+	return strings.Join(fields[:5], " "), strings.Join(fields[5:], " "), true
 }
 
 func (r *Router) handleRunTask(ctx context.Context, role rbac.Role, taskID string) Response {
@@ -241,19 +398,107 @@ func (r *Router) handleRunTask(ctx context.Context, role rbac.Role, taskID strin
 	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: msg}
 }
 
-func (r *Router) handleWakeHost(ctx context.Context, role rbac.Role) Response {
+func (r *Router) handleWakeHost(_ context.Context, msg InboundMessage, role rbac.Role) Response {
 	if !rbac.CanExecute(role, rbac.RoleAdmin) {
 		return r.adminRequired(role, "/wol")
 	}
-	ops, ok := r.ai.(backend.OpsBackend)
-	if !ok {
+	if _, ok := r.ai.(backend.OpsBackend); !ok {
 		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Backend `%s` does not support Wake-on-LAN.", r.ai.Name())}
 	}
-	msg, err := ops.WakeHost(ctx)
-	if err != nil {
-		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Wake-on-LAN failed: %v", err)}
+	act := r.createPendingAction(msg, "wol", "Send Wake-on-LAN magic packet to target host")
+	return Response{
+		Allowed: true,
+		Path:    "fast",
+		Role:    role.String(),
+		Text:    fmt.Sprintf("**Confirm Action (`%s`)**\n%s\nExpires in 5 minutes.", act.ID, act.Summary),
+		Buttons: []ActionButton{
+			{Label: "✅ Aprovar", Command: "/confirm " + act.ID, Row: 1},
+			{Label: "❌ Cancelar", Command: "/cancel " + act.ID, Row: 1},
+		},
 	}
-	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: msg}
+}
+
+func (r *Router) createPendingAction(msg InboundMessage, kind, summary string) pendingAction {
+	var raw [3]byte
+	_, _ = rand.Read(raw[:])
+	id := hex.EncodeToString(raw[:])
+	now := time.Now()
+	act := pendingAction{
+		ID:        id,
+		Platform:  strings.ToLower(strings.TrimSpace(msg.Platform)),
+		UserID:    strings.TrimSpace(msg.UserID),
+		ChatID:    strings.TrimSpace(msg.ChatID),
+		Kind:      kind,
+		Summary:   summary,
+		ExpiresAt: now.Add(5 * time.Minute),
+	}
+	r.mu.Lock()
+	for k, v := range r.pending {
+		if now.After(v.ExpiresAt) {
+			delete(r.pending, k)
+		}
+	}
+	r.pending[id] = act
+	r.mu.Unlock()
+	return act
+}
+
+func (r *Router) popPendingAction(msg InboundMessage, id string) (pendingAction, string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return pendingAction{}, "Missing confirmation ID."
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	act, ok := r.pending[id]
+	if !ok {
+		return pendingAction{}, fmt.Sprintf("Pending action `%s` not found or already resolved.", id)
+	}
+	if now.After(act.ExpiresAt) {
+		delete(r.pending, id)
+		return pendingAction{}, fmt.Sprintf("Pending action `%s` expired.", id)
+	}
+	if act.Platform != strings.ToLower(strings.TrimSpace(msg.Platform)) || act.UserID != strings.TrimSpace(msg.UserID) {
+		return pendingAction{}, "Only the requester can confirm or cancel this action."
+	}
+	delete(r.pending, id)
+	return act, ""
+}
+
+func (r *Router) handleConfirm(ctx context.Context, msg InboundMessage, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/confirm")
+	}
+	act, errMsg := r.popPendingAction(msg, arg)
+	if errMsg != "" {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: errMsg}
+	}
+	switch act.Kind {
+	case "wol":
+		ops, ok := r.ai.(backend.OpsBackend)
+		if !ok {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Backend `%s` does not support Wake-on-LAN.", r.ai.Name())}
+		}
+		out, err := ops.WakeHost(ctx)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Wake-on-LAN failed: %v", err)}
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: out}
+	default:
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Unknown pending action kind `%s`.", act.Kind)}
+	}
+}
+
+func (r *Router) handleCancel(msg InboundMessage, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/cancel")
+	}
+	_, errMsg := r.popPendingAction(msg, arg)
+	if errMsg != "" {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: errMsg}
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Action cancelled."}
 }
 
 func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Role, prompt string) Response {
@@ -527,7 +772,11 @@ func (r *Router) helpText(role rbac.Role) string {
 		b.WriteString("- `/outbox [file]` — List or download outbox attachments *(admin)*\n")
 		b.WriteString("- `/tasks` — List scheduled backend automations *(admin)*\n")
 		b.WriteString("- `/run <id>` — Trigger an automation immediately *(admin)*\n")
-		b.WriteString("- `/wol` — Send Wake-on-LAN packet *(admin)*\n")
+		b.WriteString("- `/toggle <id> <on|off>` — Pause or enable an automation *(admin)*\n")
+		b.WriteString("- `/tasklog <id>` — Inspect automation last run & summary *(admin)*\n")
+		b.WriteString("- `/newtask <cron> | <prompt>` — Create a scheduled automation *(admin)*\n")
+		b.WriteString("- `/wol` — Request Wake-on-LAN (with confirmation card) *(admin)*\n")
+		b.WriteString("- `/confirm <id>` / `/cancel <id>` — Resolve pending HITL confirmations *(admin)*\n")
 		b.WriteString("- `/evolution [approve|reject <id>]` — Manage evolution proposals *(admin)*\n")
 	}
 	b.WriteString("\n**AI-Path:**\n")

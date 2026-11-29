@@ -157,8 +157,19 @@ func (a *Adapter) SendChannelFile(ctx context.Context, channelID string, file ch
 
 // SendChannelMessage posts formatted text chunks to a Discord channel ID.
 func (a *Adapter) SendChannelMessage(ctx context.Context, channelID, text string) error {
-	for _, chunk := range format.SplitChunks(text, 1900) {
-		raw, _ := json.Marshal(map[string]string{"content": chunk})
+	return a.SendChannelMessageWithButtons(ctx, channelID, text, nil)
+}
+
+// SendChannelMessageWithButtons posts formatted text chunks to a Discord channel ID with optional button components.
+func (a *Adapter) SendChannelMessageWithButtons(ctx context.Context, channelID, text string, buttons []router.ActionButton) error {
+	chunks := format.SplitChunks(text, 1900)
+	components := buildComponents(buttons)
+	for i, chunk := range chunks {
+		payload := map[string]any{"content": chunk}
+		if i == len(chunks)-1 && len(components) > 0 {
+			payload["components"] = components
+		}
+		raw, _ := json.Marshal(payload)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.APIBase+"/channels/"+channelID+"/messages", bytes.NewReader(raw))
 		if err != nil {
 			return err
@@ -179,6 +190,67 @@ func (a *Adapter) SendChannelMessage(ctx context.Context, channelID, text string
 	return nil
 }
 
+func buildComponents(buttons []router.ActionButton) []map[string]any {
+	if len(buttons) == 0 {
+		return nil
+	}
+	var grouped [][]router.ActionButton
+	rowIdxByNum := make(map[int]int)
+	for _, btn := range buttons {
+		if btn.Row > 0 {
+			if idx, ok := rowIdxByNum[btn.Row]; ok {
+				if len(grouped[idx]) < 5 {
+					grouped[idx] = append(grouped[idx], btn)
+				}
+				continue
+			}
+			if len(grouped) >= 5 {
+				continue
+			}
+			rowIdxByNum[btn.Row] = len(grouped)
+			grouped = append(grouped, []router.ActionButton{btn})
+			continue
+		}
+		if len(grouped) >= 5 {
+			continue
+		}
+		grouped = append(grouped, []router.ActionButton{btn})
+	}
+
+	rows := make([]map[string]any, 0, len(grouped))
+	for _, grp := range grouped {
+		comps := make([]map[string]any, 0, len(grp))
+		for _, btn := range grp {
+			label := btn.Label
+			if len(label) > 80 {
+				label = label[:80]
+			}
+			customID := btn.Command
+			if len(customID) > 100 {
+				customID = customID[:100]
+			}
+			style := 2 // Secondary
+			switch {
+			case strings.HasPrefix(label, "✅") || strings.HasPrefix(label, "▶"):
+				style = 3 // Success
+			case strings.HasPrefix(label, "❌"):
+				style = 4 // Danger
+			}
+			comps = append(comps, map[string]any{
+				"type":      2,
+				"style":     style,
+				"label":     label,
+				"custom_id": customID,
+			})
+		}
+		rows = append(rows, map[string]any{
+			"type":       1,
+			"components": comps,
+		})
+	}
+	return rows
+}
+
 // RegisterSlashCommands registers core Aegys slash commands globally or in a dev guild.
 func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 	if a.Token == "" || a.AppID == "" {
@@ -195,7 +267,17 @@ func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 		{"name": "cockpit", "description": "Show host telemetry and container summary (admin)"},
 		{"name": "outbox", "description": "List or download host outbox files (admin)"},
 		{"name": "tasks", "description": "List scheduled backend tasks (admin)"},
-		{"name": "wol", "description": "Send Wake-on-LAN packet (admin)"},
+		{
+			"name":        "newtask",
+			"description": "Create a scheduled automation (admin)",
+			"options": []map[string]any{{
+				"type":        3,
+				"name":        "spec",
+				"description": "Cron and prompt, e.g. 0 8 * * * | Morning briefing",
+				"required":    true,
+			}},
+		},
+		{"name": "wol", "description": "Request Wake-on-LAN with confirmation (admin)"},
 		{"name": "reset", "description": "Reset your AI conversation session"},
 		{
 			"name":        "ask",
@@ -437,7 +519,7 @@ func (a *Adapter) handleMessageCreate(ctx context.Context, raw json.RawMessage) 
 	if !res.Allowed {
 		return
 	}
-	if err := a.SendChannelMessage(ctx, ev.ChannelID, res.Text); err != nil {
+	if err := a.SendChannelMessageWithButtons(ctx, ev.ChannelID, res.Text, res.Buttons); err != nil {
 		log.Printf("[discord] reply error: %v", err)
 		return
 	}
@@ -447,6 +529,7 @@ func (a *Adapter) handleMessageCreate(ctx context.Context, raw json.RawMessage) 
 func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessage) {
 	var ev struct {
 		ID            string `json:"id"`
+		Type          int    `json:"type"`
 		ApplicationID string `json:"application_id"`
 		Token         string `json:"token"`
 		GuildID       string `json:"guild_id"`
@@ -462,14 +545,27 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 			ID string `json:"id"`
 		} `json:"user"`
 		Data struct {
-			Name    string `json:"name"`
-			Options []struct {
+			Name     string `json:"name"`
+			CustomID string `json:"custom_id"`
+			Options  []struct {
 				Name  string `json:"name"`
 				Value any    `json:"value"`
 			} `json:"options"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &ev); err != nil || ev.Data.Name == "" {
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return
+	}
+	var cmd string
+	if ev.Type == 3 {
+		cmd = strings.TrimSpace(ev.Data.CustomID)
+	} else if ev.Data.Name != "" {
+		cmd = "/" + ev.Data.Name
+		if len(ev.Data.Options) > 0 {
+			cmd += " " + fmt.Sprint(ev.Data.Options[0].Value)
+		}
+	}
+	if cmd == "" {
 		return
 	}
 	userID := ""
@@ -499,11 +595,6 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 		return
 	}
 
-	cmd := "/" + ev.Data.Name
-	if len(ev.Data.Options) > 0 {
-		cmd += " " + fmt.Sprint(ev.Data.Options[0].Value)
-	}
-
 	res := a.Router.Handle(ctx, router.InboundMessage{
 		Platform: "discord",
 		UserID:   userID,
@@ -523,21 +614,30 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 	}
 	if appID == "" {
 		if ev.Channel.ID != "" {
-			_ = a.SendChannelMessage(ctx, ev.Channel.ID, reply)
+			_ = a.SendChannelMessageWithButtons(ctx, ev.Channel.ID, reply, res.Buttons)
 		}
 		return
 	}
 
 	chunks := format.SplitChunks(reply, 1900)
+	components := buildComponents(res.Buttons)
 	editURL := fmt.Sprintf("%s/webhooks/%s/%s/messages/@original", a.APIBase, appID, ev.Token)
-	if err := a.postJSON(ctx, http.MethodPatch, editURL, map[string]any{"content": chunks[0]}); err != nil {
+	firstPayload := map[string]any{"content": chunks[0]}
+	if len(chunks) == 1 && len(components) > 0 {
+		firstPayload["components"] = components
+	}
+	if err := a.postJSON(ctx, http.MethodPatch, editURL, firstPayload); err != nil {
 		log.Printf("[discord] edit interaction response failed: %v", err)
 		return
 	}
 	if len(chunks) > 1 {
 		followupURL := fmt.Sprintf("%s/webhooks/%s/%s", a.APIBase, appID, ev.Token)
-		for _, chunk := range chunks[1:] {
-			if err := a.postJSON(ctx, http.MethodPost, followupURL, map[string]any{"content": chunk}); err != nil {
+		for i, chunk := range chunks[1:] {
+			payload := map[string]any{"content": chunk}
+			if i == len(chunks)-2 && len(components) > 0 {
+				payload["components"] = components
+			}
+			if err := a.postJSON(ctx, http.MethodPost, followupURL, payload); err != nil {
 				log.Printf("[discord] followup message failed: %v", err)
 				return
 			}

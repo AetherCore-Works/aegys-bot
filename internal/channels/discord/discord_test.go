@@ -197,3 +197,42 @@ func TestDiscordSendChannelFileAndOutboxDelivery(t *testing.T) {
 		t.Fatalf("expected typing and outbox multipart delivery, got typing=%v multipart=%v", typingSeen, multipartSeen)
 	}
 }
+
+func TestDiscordComponentsAndButtonInteraction(t *testing.T) {
+	var seenComponents int
+	var editedContent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/messages/@original"):
+			var body struct {
+				Content    string           `json:"content"`
+				Components []map[string]any `json:"components"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			editedContent = body.Content
+			seenComponents = len(body.Components)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"m1"}`))
+	}))
+	defer srv.Close()
+
+	guard := rbac.New([]string{"discord:u-admin"}, nil, true)
+	rt := router.New("Aegys", guard, backend.NewMock(), nil)
+	adapter := NewAdapter("test-tok", "app-1", "", rt)
+	adapter.APIBase = srv.URL
+
+	// Slash /wol returns 1 ActionRow with 2 HITL buttons
+	wolRaw := json.RawMessage(`{"id":"int-wol","type":2,"application_id":"app-1","token":"tok-w","channel":{"id":"c-1"},"user":{"id":"u-admin"},"data":{"name":"wol"}}`)
+	adapter.handleInteractionCreate(context.Background(), wolRaw)
+	if seenComponents != 1 || !strings.Contains(editedContent, "Confirm Action") {
+		t.Fatalf("expected 1 component row on /wol, got components=%d content=%q", seenComponents, editedContent)
+	}
+
+	// Component click (type 3) routes custom_id directly to Router
+	btnRaw := json.RawMessage(`{"id":"int-btn","type":3,"application_id":"app-1","token":"tok-b","channel":{"id":"c-1"},"user":{"id":"u-admin"},"data":{"custom_id":"/ping"}}`)
+	adapter.handleInteractionCreate(context.Background(), btnRaw)
+	if !strings.Contains(editedContent, "online") {
+		t.Fatalf("expected /ping response from button custom_id, got %q", editedContent)
+	}
+}

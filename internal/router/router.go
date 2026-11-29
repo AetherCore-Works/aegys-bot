@@ -9,13 +9,23 @@ import (
 	"maps"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
+	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 )
+
+// DisboxClient abstracts the optional Disbox REST integration for Fast-Path commands.
+type DisboxClient interface {
+	Queue(ctx context.Context) ([]disbox.QueueItem, error)
+	History(ctx context.Context, limit int) ([]disbox.HistoryItem, error)
+	AddTorrent(ctx context.Context, magnet string) (string, error)
+	Search(ctx context.Context, query, searchType string) ([]disbox.SearchResult, error)
+}
 
 // InboundMessage is the channel-agnostic message envelope passed to the Hybrid Router.
 type InboundMessage struct {
@@ -65,6 +75,14 @@ type Router struct {
 	sessions map[string]string // "platform:chatID" -> conversationID
 	pending  map[string]pendingAction
 	store    *SessionStore
+	disbox   DisboxClient
+}
+
+// SetDisbox attaches an optional Disbox REST client for Fast-Path media commands.
+func (r *Router) SetDisbox(c DisboxClient) {
+	r.mu.Lock()
+	r.disbox = c
+	r.mu.Unlock()
 }
 
 // New creates a Hybrid Router backed by an RBAC Guard, an AI backend, and optional custom commands.
@@ -168,6 +186,14 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 			return r.handleOutbox(ctx, role, arg)
 		case "/cockpit":
 			return r.handleCockpit(ctx, role)
+		case "/fila":
+			return r.handleDisboxQueue(ctx, role)
+		case "/historico":
+			return r.handleDisboxHistory(ctx, role, arg)
+		case "/dl":
+			return r.handleDisboxAddTorrent(ctx, role, arg)
+		case "/buscar":
+			return r.handleDisboxSearch(ctx, role, arg)
 		case "/ask":
 			if arg == "" {
 				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
@@ -651,6 +677,139 @@ func formatBytes(n int64) string {
 	}
 }
 
+func (r *Router) getDisbox() DisboxClient {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.disbox
+}
+
+func (r *Router) handleDisboxQueue(ctx context.Context, role rbac.Role) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/fila")
+	}
+	dc := r.getDisbox()
+	if dc == nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Disbox integration is not configured (`DISBOX_URL`)."}
+	}
+	items, err := dc.Queue(ctx)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Disbox queue error: %v", err)}
+	}
+	if len(items) == 0 {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Disbox queue is empty."}
+	}
+	var b strings.Builder
+	b.WriteString("**Disbox Active Queue**\n")
+	for _, it := range items {
+		line := fmt.Sprintf("- **%s** (`%s` · `%.0f%%`", it.Name, it.Status, it.Progress)
+		if it.Speed != "" {
+			line += " · `" + it.Speed + "`"
+		}
+		b.WriteString(line + ")\n")
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+}
+
+func (r *Router) handleDisboxHistory(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/historico")
+	}
+	dc := r.getDisbox()
+	if dc == nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Disbox integration is not configured (`DISBOX_URL`)."}
+	}
+	limit := 8
+	if s := strings.TrimSpace(arg); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			limit = min(n, 20)
+		}
+	}
+	items, err := dc.History(ctx, limit)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Disbox history error: %v", err)}
+	}
+	if len(items) == 0 {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Disbox history is empty."}
+	}
+	var b strings.Builder
+	b.WriteString("**Disbox Recent History**\n")
+	for _, it := range items {
+		meta := it.Status
+		if it.SizeHuman != "" {
+			meta += ", " + it.SizeHuman
+		}
+		b.WriteString(fmt.Sprintf("- **%s** (`%s`)\n", it.Name, meta))
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+}
+
+func (r *Router) handleDisboxAddTorrent(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/dl")
+	}
+	dc := r.getDisbox()
+	if dc == nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Disbox integration is not configured (`DISBOX_URL`)."}
+	}
+	magnet := strings.TrimSpace(arg)
+	if magnet == "" {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/dl <magnet-link>`"}
+	}
+	msg, err := dc.AddTorrent(ctx, magnet)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Disbox download error: %v", err)}
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: msg}
+}
+
+func (r *Router) handleDisboxSearch(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/buscar")
+	}
+	dc := r.getDisbox()
+	if dc == nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Disbox integration is not configured (`DISBOX_URL`)."}
+	}
+	query := strings.TrimSpace(arg)
+	if query == "" {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/buscar <term>`"}
+	}
+	results, err := dc.Search(ctx, query, "")
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Disbox search error: %v", err)}
+	}
+	if len(results) == 0 {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("No Disbox results for `%s`.", query)}
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("**Disbox Search: `%s`**\n", query))
+	for i, res := range results {
+		if i >= 8 {
+			break
+		}
+		name := res.Title
+		if name == "" {
+			name = res.Name
+		}
+		var extras []string
+		if res.Year != "" {
+			extras = append(extras, res.Year)
+		}
+		if res.Quality != "" {
+			extras = append(extras, res.Quality)
+		}
+		if res.Size != "" {
+			extras = append(extras, res.Size)
+		}
+		if len(extras) > 0 {
+			b.WriteString(fmt.Sprintf("- **%s** (%s)\n", name, strings.Join(extras, " · ")))
+		} else {
+			b.WriteString(fmt.Sprintf("- **%s**\n", name))
+		}
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+}
+
 func (r *Router) IsAllowed(platform, userID string, isDM bool) bool {
 	return r.guard.RoleFor(platform, userID, isDM) != rbac.RoleDenied
 }
@@ -778,6 +937,7 @@ func (r *Router) helpText(role rbac.Role) string {
 		b.WriteString("- `/wol` — Request Wake-on-LAN (with confirmation card) *(admin)*\n")
 		b.WriteString("- `/confirm <id>` / `/cancel <id>` — Resolve pending HITL confirmations *(admin)*\n")
 		b.WriteString("- `/evolution [approve|reject <id>]` — Manage evolution proposals *(admin)*\n")
+		b.WriteString("- `/fila` / `/historico [n]` / `/dl <magnet>` / `/buscar <query>` — Disbox Fast-Path *(admin)*\n")
 	}
 	b.WriteString("\n**AI-Path:**\n")
 	b.WriteString("- `/ask <prompt>` or any plain text message — Route to `" + r.ai.Name() + "`\n")

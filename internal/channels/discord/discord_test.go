@@ -236,3 +236,33 @@ func TestDiscordComponentsAndButtonInteraction(t *testing.T) {
 		t.Fatalf("expected /ping response from button custom_id, got %q", editedContent)
 	}
 }
+
+func TestDiscordRegisterAllCoreSlashCommands(t *testing.T) {
+	var registered []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/commands") {
+			var cmds []struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&cmds)
+			for _, c := range cmds {
+				registered = append(registered, c.Name)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter("test-tok", "app-1", "", nil)
+	adapter.APIBase = srv.URL
+	if err := adapter.RegisterSlashCommands(context.Background()); err != nil {
+		t.Fatalf("RegisterSlashCommands failed: %v", err)
+	}
+	joined := "," + strings.Join(registered, ",") + ","
+	for _, want := range []string{"whoami", "help", "ping", "cockpit", "outbox", "tasks", "toggle", "fila", "buscar"} {
+		if !strings.Contains(joined, ","+want+",") {
+			t.Fatalf("expected slash command %q in registered list %v", want, registered)
+		}
+	}
+}

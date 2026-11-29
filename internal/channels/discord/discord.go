@@ -253,7 +253,11 @@ func buildComponents(buttons []router.ActionButton) []map[string]any {
 
 // RegisterSlashCommands registers core Aegys slash commands globally or in a dev guild.
 func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
-	if a.Token == "" || a.AppID == "" {
+	if a.Token == "" {
+		return nil
+	}
+	if a.AppID == "" {
+		log.Println("[discord] DISCORD_APP_ID not set; skipping slash command registration")
 		return nil
 	}
 	endpoint := fmt.Sprintf("%s/applications/%s/commands", a.APIBase, a.AppID)
@@ -261,34 +265,36 @@ func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 		endpoint = fmt.Sprintf("%s/applications/%s/guilds/%s/commands", a.APIBase, a.AppID, a.DevGuildID)
 	}
 
+	strOpt := func(name, desc string, required bool) map[string]any {
+		return map[string]any{
+			"type":        3,
+			"name":        name,
+			"description": desc,
+			"required":    required,
+		}
+	}
+
 	commands := []map[string]any{
 		{"name": "ping", "description": "Check Aegys uptime and latency"},
+		{"name": "help", "description": "List available Aegys commands"},
+		{"name": "whoami", "description": "Show your platform ID and RBAC role"},
 		{"name": "status", "description": "Check backend and host health (admin)"},
 		{"name": "cockpit", "description": "Show host telemetry and container summary (admin)"},
-		{"name": "outbox", "description": "List or download host outbox files (admin)"},
+		{"name": "outbox", "description": "List or download host outbox files (admin)", "options": []map[string]any{strOpt("file", "Optional filename to download", false)}},
 		{"name": "tasks", "description": "List scheduled backend tasks (admin)"},
-		{
-			"name":        "newtask",
-			"description": "Create a scheduled automation (admin)",
-			"options": []map[string]any{{
-				"type":        3,
-				"name":        "spec",
-				"description": "Cron and prompt, e.g. 0 8 * * * | Morning briefing",
-				"required":    true,
-			}},
-		},
+		{"name": "run", "description": "Trigger a scheduled task by ID (admin)", "options": []map[string]any{strOpt("id", "Task ID", true)}},
+		{"name": "toggle", "description": "Pause or enable a scheduled task (admin)", "options": []map[string]any{strOpt("id", "Task ID", true), strOpt("state", "on or off", true)}},
+		{"name": "tasklog", "description": "Inspect last run status and summary of a task (admin)", "options": []map[string]any{strOpt("id", "Task ID", true)}},
+		{"name": "newtask", "description": "Create a scheduled automation (admin)", "options": []map[string]any{strOpt("spec", "Cron and prompt, e.g. 0 8 * * * | Morning briefing", true)}},
 		{"name": "wol", "description": "Request Wake-on-LAN with confirmation (admin)"},
 		{"name": "reset", "description": "Reset your AI conversation session"},
-		{
-			"name":        "ask",
-			"description": "Ask Aegys AI assistant",
-			"options": []map[string]any{{
-				"type":        3,
-				"name":        "prompt",
-				"description": "Prompt to send to the AI backend",
-				"required":    true,
-			}},
-		},
+		{"name": "feedback", "description": "Send feedback to evolution telemetry", "options": []map[string]any{strOpt("note", "up, down, or correction note", true)}},
+		{"name": "evolution", "description": "Manage evolution proposals (admin)", "options": []map[string]any{strOpt("action", "Optional: approve/reject <id>", false)}},
+		{"name": "fila", "description": "Show active Disbox download queue (admin)"},
+		{"name": "historico", "description": "Show recent Disbox download history (admin)", "options": []map[string]any{strOpt("limit", "Optional item count (max 20)", false)}},
+		{"name": "dl", "description": "Queue a magnet link on Disbox (admin)", "options": []map[string]any{strOpt("magnet", "Magnet URI", true)}},
+		{"name": "buscar", "description": "Search media on Disbox (admin)", "options": []map[string]any{strOpt("query", "Search term", true)}},
+		{"name": "ask", "description": "Ask Aegys AI assistant", "options": []map[string]any{strOpt("prompt", "Prompt to send to the AI backend", true)}},
 	}
 
 	raw, _ := json.Marshal(commands)
@@ -307,6 +313,7 @@ func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("discord slash command registration failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
+	log.Printf("[discord] synced %d slash commands", len(commands))
 	return nil
 }
 
@@ -561,8 +568,8 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 		cmd = strings.TrimSpace(ev.Data.CustomID)
 	} else if ev.Data.Name != "" {
 		cmd = "/" + ev.Data.Name
-		if len(ev.Data.Options) > 0 {
-			cmd += " " + fmt.Sprint(ev.Data.Options[0].Value)
+		for _, opt := range ev.Data.Options {
+			cmd += " " + fmt.Sprint(opt.Value)
 		}
 	}
 	if cmd == "" {

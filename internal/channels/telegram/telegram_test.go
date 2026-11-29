@@ -149,3 +149,15 @@ func TestTelegramSendFileAndTyping(t *testing.T) {
 		t.Fatalf("expected sendChatAction/sendPhoto/sendDocument calls, got %v", paths)
 	}
 }
+
+func TestTelegramGroupedKeyboardRows(t *testing.T) {
+	rows := buildTelegramKeyboardRows([]router.ActionButton{
+		{Label: "A", Command: "/a", Row: 1},
+		{Label: "B", Command: "/b", Row: 1},
+		{Label: "C", Command: "/c", Row: 2},
+		{Label: "D", Command: "/d"},
+	})
+	if len(rows) != 3 || len(rows[0]) != 2 || len(rows[1]) != 1 || len(rows[2]) != 1 {
+		t.Fatalf("unexpected grouped keyboard rows: %+v", rows)
+	}
+}

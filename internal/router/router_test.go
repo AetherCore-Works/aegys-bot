@@ -227,3 +227,95 @@ func TestRouterSessionPersistenceAcrossRestarts(t *testing.T) {
 		t.Fatalf("expected empty conv id after /reset, got %q", b3.lastSeenConvID)
 	}
 }
+
+type fakeTaskManagerBackend struct {
+	*backend.Mock
+	wolCalls int
+}
+
+func (f *fakeTaskManagerBackend) ListTasks(context.Context) ([]backend.TaskInfo, error) {
+	return []backend.TaskInfo{{
+		ID:          "t-1",
+		Name:        "Morning Briefing",
+		Schedule:    "0 8 * * *",
+		Enabled:     true,
+		LastStatus:  "completed",
+		LastSummary: "Sent 3 alerts",
+	}}, nil
+}
+
+func (f *fakeTaskManagerBackend) RunTask(_ context.Context, id string) (string, error) {
+	return "Triggered " + id, nil
+}
+
+func (f *fakeTaskManagerBackend) WakeHost(context.Context) (string, error) {
+	f.wolCalls++
+	return "WoL sent", nil
+}
+
+func (f *fakeTaskManagerBackend) ToggleTask(_ context.Context, id string, enabled bool) (string, error) {
+	if enabled {
+		return "Enabled " + id, nil
+	}
+	return "Paused " + id, nil
+}
+
+func (f *fakeTaskManagerBackend) CreateTask(_ context.Context, cronExpr, prompt string) (backend.TaskInfo, error) {
+	return backend.TaskInfo{ID: "t-2", Name: prompt, Schedule: cronExpr, Enabled: true}, nil
+}
+
+func TestRouterInteractiveTasksNewTaskAndHITL(t *testing.T) {
+	guard := rbac.New([]string{"mock:admin", "mock:admin2"}, []string{"mock:user"}, true)
+	fb := &fakeTaskManagerBackend{Mock: backend.NewMock()}
+	r := New("Aegys", guard, fb, nil)
+	ctx := context.Background()
+
+	tasksRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "/tasks", IsDM: true})
+	if len(tasksRes.Buttons) != 3 || tasksRes.Buttons[0].Row != 1 || tasksRes.Buttons[1].Command != "/toggle t-1 off" || tasksRes.Buttons[2].Command != "/tasklog t-1" {
+		t.Fatalf("unexpected interactive /tasks buttons: %+v", tasksRes.Buttons)
+	}
+
+	toggleRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "/toggle t-1 off", IsDM: true})
+	if toggleRes.Text != "Paused t-1" {
+		t.Fatalf("unexpected /toggle response: %+v", toggleRes)
+	}
+
+	logRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "/tasklog t-1", IsDM: true})
+	if !strings.Contains(logRes.Text, "Sent 3 alerts") || !strings.Contains(logRes.Text, "completed") {
+		t.Fatalf("unexpected /tasklog response: %+v", logRes)
+	}
+
+	newRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "/newtask 0 9 * * * | Check promos", IsDM: true})
+	if !strings.Contains(newRes.Text, "t-2") || !strings.Contains(newRes.Text, "0 9 * * *") {
+		t.Fatalf("unexpected /newtask response: %+v", newRes)
+	}
+
+	// HITL flow for /wol
+	wolRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "/wol", IsDM: true})
+	if fb.wolCalls != 0 || len(wolRes.Buttons) != 2 || !strings.HasPrefix(wolRes.Buttons[0].Command, "/confirm ") {
+		t.Fatalf("expected HITL confirmation card without immediate execution, got wolCalls=%d res=%+v", fb.wolCalls, wolRes)
+	}
+	confirmCmd := wolRes.Buttons[0].Command
+	cancelCmd := wolRes.Buttons[1].Command
+
+	// Different admin cannot confirm someone else's pending action
+	otherRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin2", ChatID: "c1", Text: confirmCmd, IsDM: true})
+	if fb.wolCalls != 0 || !strings.Contains(otherRes.Text, "Only the requester") {
+		t.Fatalf("expected requester check to block admin2, got %+v", otherRes)
+	}
+
+	// Requester confirms
+	okRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: confirmCmd, IsDM: true})
+	if fb.wolCalls != 1 || okRes.Text != "WoL sent" {
+		t.Fatalf("expected WoL executed on confirm, got wolCalls=%d res=%+v", fb.wolCalls, okRes)
+	}
+
+	// Second /wol followed by /cancel
+	wol2 := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: "/wol", IsDM: true})
+	_ = wol2
+	_ = cancelCmd
+	cancel2 := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c1", Text: wol2.Buttons[1].Command, IsDM: true})
+	if fb.wolCalls != 1 || cancel2.Text != "Action cancelled." {
+		t.Fatalf("expected cancel to abort without executing, got wolCalls=%d res=%+v", fb.wolCalls, cancel2)
+	}
+}

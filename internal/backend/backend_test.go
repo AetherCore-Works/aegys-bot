@@ -233,3 +233,62 @@ func TestAgyGatewayOutboxAndCockpit(t *testing.T) {
 		t.Fatalf("CockpitOverview failed: ov=%+v err=%v", ov, err)
 	}
 }
+
+func TestAgyGatewayTaskManagement(t *testing.T) {
+	var patchedEnabled *bool
+	var createdPrompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/automations":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"automations": []map[string]any{{
+					"id":           "t1",
+					"name":         "Morning",
+					"cron_expr":    "0 8 * * *",
+					"enabled":      true,
+					"last_status":  "completed",
+					"last_summary": "All green",
+				}},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/automations/t1":
+			var body struct {
+				Enabled bool `json:"enabled"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			patchedEnabled = &body.Enabled
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/automations":
+			var body struct {
+				CronExpr string `json:"cron_expr"`
+				Prompt   string `json:"prompt"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			createdPrompt = body.Prompt
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"automation": map[string]any{
+					"id":        "t2",
+					"name":      "Brief",
+					"cron_expr": body.CronExpr,
+					"enabled":   true,
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	gw := NewAgyGateway(srv.URL, "tok-1")
+	tasks, err := gw.ListTasks(context.Background())
+	if err != nil || len(tasks) != 1 || tasks[0].LastStatus != "completed" || tasks[0].LastSummary != "All green" {
+		t.Fatalf("ListTasks failed: tasks=%+v err=%v", tasks, err)
+	}
+	msg, err := gw.ToggleTask(context.Background(), "t1", false)
+	if err != nil || patchedEnabled == nil || *patchedEnabled || !strings.Contains(msg, "paused") {
+		t.Fatalf("ToggleTask failed: msg=%q patched=%v err=%v", msg, patchedEnabled, err)
+	}
+	created, err := gw.CreateTask(context.Background(), "0 9 * * *", "Check jobs")
+	if err != nil || created.ID != "t2" || createdPrompt != "Check jobs" {
+		t.Fatalf("CreateTask failed: created=%+v prompt=%q err=%v", created, createdPrompt, err)
+	}
+}

@@ -238,10 +238,14 @@ func (g *AgyGateway) Health(ctx context.Context) (string, error) {
 func (g *AgyGateway) ListTasks(ctx context.Context) ([]TaskInfo, error) {
 	var res struct {
 		Automations []struct {
-			ID       string `json:"id"`
-			Name     string `json:"name"`
-			CronExpr string `json:"cron_expr"`
-			Enabled  bool   `json:"enabled"`
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			CronExpr    string `json:"cron_expr"`
+			Enabled     bool   `json:"enabled"`
+			LastRunAt   string `json:"last_run_at"`
+			LastStatus  string `json:"last_status"`
+			LastSummary string `json:"last_summary"`
+			NextRunAt   string `json:"next_run_at"`
 		} `json:"automations"`
 	}
 	if _, err := g.doJSON(ctx, http.MethodGet, "/api/automations", nil, &res); err != nil {
@@ -250,13 +254,55 @@ func (g *AgyGateway) ListTasks(ctx context.Context) ([]TaskInfo, error) {
 	out := make([]TaskInfo, 0, len(res.Automations))
 	for _, a := range res.Automations {
 		out = append(out, TaskInfo{
-			ID:       a.ID,
-			Name:     a.Name,
-			Schedule: a.CronExpr,
-			Enabled:  a.Enabled,
+			ID:          a.ID,
+			Name:        a.Name,
+			Schedule:    a.CronExpr,
+			Enabled:     a.Enabled,
+			LastRunAt:   a.LastRunAt,
+			LastStatus:  a.LastStatus,
+			LastSummary: a.LastSummary,
+			NextRunAt:   a.NextRunAt,
 		})
 	}
 	return out, nil
+}
+
+func (g *AgyGateway) ToggleTask(ctx context.Context, taskID string, enabled bool) (string, error) {
+	var res map[string]any
+	if _, err := g.doJSON(ctx, http.MethodPatch, "/api/automations/"+url.PathEscape(strings.TrimSpace(taskID)), map[string]bool{"enabled": enabled}, &res); err != nil {
+		return "", err
+	}
+	if enabled {
+		return fmt.Sprintf("Task `%s` enabled on agy-gateway.", taskID), nil
+	}
+	return fmt.Sprintf("Task `%s` paused on agy-gateway.", taskID), nil
+}
+
+func (g *AgyGateway) CreateTask(ctx context.Context, cronExpr, prompt string) (TaskInfo, error) {
+	var res struct {
+		Automation struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			CronExpr string `json:"cron_expr"`
+			Enabled  bool   `json:"enabled"`
+			NextRunAt string `json:"next_run_at"`
+		} `json:"automation"`
+	}
+	payload := map[string]any{
+		"cron_expr": strings.TrimSpace(cronExpr),
+		"kind":      "prompt",
+		"prompt":    strings.TrimSpace(prompt),
+	}
+	if _, err := g.doJSON(ctx, http.MethodPost, "/api/automations", payload, &res); err != nil {
+		return TaskInfo{}, err
+	}
+	return TaskInfo{
+		ID:        res.Automation.ID,
+		Name:      res.Automation.Name,
+		Schedule:  res.Automation.CronExpr,
+		Enabled:   res.Automation.Enabled,
+		NextRunAt: res.Automation.NextRunAt,
+	}, nil
 }
 
 func (g *AgyGateway) RunTask(ctx context.Context, taskID string) (string, error) {

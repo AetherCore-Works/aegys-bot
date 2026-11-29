@@ -144,13 +144,7 @@ func (a *Adapter) sendWithButtons(ctx context.Context, chatID, text string, butt
 			"parse_mode": "Markdown",
 		}
 		if i == len(chunks)-1 && len(buttons) > 0 {
-			rows := make([][]map[string]string, 0, len(buttons))
-			for _, btn := range buttons {
-				rows = append(rows, []map[string]string{{
-					"text":          btn.Label,
-					"callback_data": btn.Command,
-				}})
-			}
+			rows := buildTelegramKeyboardRows(buttons)
 			payload["reply_markup"] = map[string]any{"inline_keyboard": rows}
 		}
 
@@ -171,6 +165,26 @@ func (a *Adapter) sendWithButtons(ctx context.Context, chatID, text string, butt
 		}
 	}
 	return nil
+}
+
+func buildTelegramKeyboardRows(buttons []router.ActionButton) [][]map[string]string {
+	var rows [][]map[string]string
+	rowIndexByGroup := make(map[int]int)
+	for _, btn := range buttons {
+		item := map[string]string{
+			"text":          btn.Label,
+			"callback_data": btn.Command,
+		}
+		if btn.Row > 0 {
+			if idx, ok := rowIndexByGroup[btn.Row]; ok {
+				rows[idx] = append(rows[idx], item)
+				continue
+			}
+			rowIndexByGroup[btn.Row] = len(rows)
+		}
+		rows = append(rows, []map[string]string{item})
+	}
+	return rows
 }
 
 func (a *Adapter) postSendMessage(ctx context.Context, endpoint string, payload map[string]any) (int, string, error) {

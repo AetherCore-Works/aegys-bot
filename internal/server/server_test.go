@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -107,5 +110,59 @@ func TestNotifyWithOutboxFiles(t *testing.T) {
 	}
 	if len(mockCh.Files) != 1 || mockCh.Files[0].Filename != "deal.png" || mockCh.Files[0].MimeType != "image/png" {
 		t.Fatalf("unexpected delivered files: %+v", mockCh.Files)
+	}
+}
+
+func TestGitHubWebhookEndpoint(t *testing.T) {
+	cfg := config.Settings{
+		BotName:             "Aegys",
+		AIBackend:           "mock",
+		EnableDevHub:        false,
+		DevHubWebhookSecret: "whsec",
+		DevHubNotifyTargets: []string{"mock:dev-1"},
+	}
+	guard := rbac.New([]string{"mock:admin"}, nil, true)
+	rt := router.New(cfg.BotName, guard, backend.NewMock(), nil)
+	reg := channels.NewRegistry()
+	mockCh := mock.NewAdapter()
+	reg.Register(mockCh)
+
+	srv := &Server{Cfg: cfg, Router: rt, Registry: reg}
+	mux := srv.Routes()
+
+	// Disabled returns 403
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/webhooks/github", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when devhub disabled, got %d", rec.Code)
+	}
+
+	// Enable DevHub
+	srv.Cfg.EnableDevHub = true
+	mux = srv.Routes()
+
+	// Bad signature returns 401
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/github", strings.NewReader(`{}`))
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	req.Header.Set("X-Hub-Signature-256", "sha256=bad")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on bad signature, got %d", rec.Code)
+	}
+
+	// Valid signature delivers notification
+	payload := []byte(`{"action":"opened","pull_request":{"number":12,"title":"DevHub","html_url":"https://github.com/org/repo/pull/12","user":{"login":"ryan"}},"repository":{"full_name":"org/repo"}}`)
+	mac := hmac.New(sha256.New, []byte("whsec"))
+	mac.Write(payload)
+	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/webhooks/github", strings.NewReader(string(payload)))
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	req.Header.Set("X-Hub-Signature-256", sig)
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || len(mockCh.History) != 1 || !strings.Contains(mockCh.History[0].Text, "PR #12 opened") {
+		t.Fatalf("unexpected github webhook result: code=%d history=%+v", rec.Code, mockCh.History)
 	}
 }

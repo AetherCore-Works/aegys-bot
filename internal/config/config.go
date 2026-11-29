@@ -55,6 +55,12 @@ type Settings struct {
 	EvolutionAPIKey         string
 	WhatsAppGenericSendURL  string
 	WhatsAppGenericAuthTok  string
+
+	// Optional DevHub (GitHub webhooks + /gh summary)
+	EnableDevHub        bool
+	DevHubWebhookSecret string
+	DevHubNotifyTargets []string
+	DevHubGitHubToken   string
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -110,6 +116,11 @@ func Load(dotenvPath string) Settings {
 		EvolutionAPIKey:        strings.TrimSpace(os.Getenv("EVOLUTION_API_KEY")),
 		WhatsAppGenericSendURL: strings.TrimRight(strings.TrimSpace(os.Getenv("WHATSAPP_GENERIC_SEND_URL")), "/"),
 		WhatsAppGenericAuthTok: strings.TrimSpace(os.Getenv("WHATSAPP_GENERIC_AUTH_TOKEN")),
+
+		EnableDevHub:        boolEnv("ENABLE_DEVHUB", false),
+		DevHubWebhookSecret: strings.TrimSpace(os.Getenv("DEVHUB_GITHUB_WEBHOOK_SECRET")),
+		DevHubNotifyTargets: splitCSV(os.Getenv("DEVHUB_NOTIFY_TARGETS")),
+		DevHubGitHubToken:   strings.TrimSpace(os.Getenv("DEVHUB_GITHUB_TOKEN")),
 	}
 }
 

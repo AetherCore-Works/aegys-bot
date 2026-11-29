@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -62,5 +63,49 @@ func TestNotifyAndDevSimulateEndpoints(t *testing.T) {
 	_ = json.NewDecoder(simRec.Body).Decode(&simBody)
 	if simRec.Code != http.StatusOK || simBody["path"] != "fast" || simBody["allowed"] != true {
 		t.Fatalf("unexpected simulate response: code=%d body=%+v", simRec.Code, simBody)
+	}
+}
+
+type fakeOutboxServerBackend struct {
+	*backend.Mock
+}
+
+func (f *fakeOutboxServerBackend) ListOutbox(context.Context) ([]backend.OutboxFileInfo, error) {
+	return []backend.OutboxFileInfo{{Name: "deal.png", Size: 8}}, nil
+}
+
+func (f *fakeOutboxServerBackend) DownloadOutboxFile(_ context.Context, filename string) ([]byte, string, error) {
+	return []byte("png-data"), "image/png", nil
+}
+
+func TestNotifyWithOutboxFiles(t *testing.T) {
+	cfg := config.Settings{
+		BotName:    "Aegys",
+		APISecret:  "super-secret",
+		AIBackend:  "mock",
+		EnableMock: true,
+	}
+	guard := rbac.New([]string{"mock:admin"}, nil, true)
+	rt := router.New(cfg.BotName, guard, &fakeOutboxServerBackend{Mock: backend.NewMock()}, nil)
+	reg := channels.NewRegistry()
+	mockCh := mock.NewAdapter()
+	reg.Register(mockCh)
+
+	srv := &Server{Cfg: cfg, Router: rt, Registry: reg}
+	mux := srv.Routes()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/notify", strings.NewReader(`{"platform":"mock","recipient":"user-1","text":"Promo found","outbox_files":["deal.png"]}`))
+	req.Header.Set("Authorization", "Bearer super-secret")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(mockCh.History) != 1 || mockCh.History[0].Text != "Promo found" {
+		t.Fatalf("unexpected text history: %+v", mockCh.History)
+	}
+	if len(mockCh.Files) != 1 || mockCh.Files[0].Filename != "deal.png" || mockCh.Files[0].MimeType != "image/png" {
+		t.Fatalf("unexpected delivered files: %+v", mockCh.Files)
 	}
 }

@@ -9,11 +9,12 @@ import (
 
 // Settings holds all runtime configuration loaded from environment variables (and optional .env).
 type Settings struct {
-	Host         string
-	Port         int
-	BotName      string
-	CommandsFile string
-	APISecret    string
+	Host             string
+	Port             int
+	BotName          string
+	CommandsFile     string
+	SessionStorePath string
+	APISecret        string
 
 	EnableMock bool
 
@@ -68,11 +69,12 @@ func Load(dotenvPath string) Settings {
 	}
 
 	return Settings{
-		Host:         envOr("AEGYS_HOST", "127.0.0.1"),
-		Port:         port,
-		BotName:      envOr("AEGYS_BOT_NAME", "Aegys"),
-		CommandsFile: envOr("AEGYS_COMMANDS_FILE", "config/commands.example.json"),
-		APISecret:    strings.TrimSpace(os.Getenv("AEGYS_API_SECRET")),
+		Host:             envOr("AEGYS_HOST", "127.0.0.1"),
+		Port:             port,
+		BotName:          envOr("AEGYS_BOT_NAME", "Aegys"),
+		CommandsFile:     envOr("AEGYS_COMMANDS_FILE", "config/commands.example.json"),
+		SessionStorePath: strings.TrimSpace(envOr("AEGYS_SESSION_STORE_PATH", "./data/sessions.json")),
+		APISecret:        strings.TrimSpace(os.Getenv("AEGYS_API_SECRET")),
 
 		EnableMock: boolEnv("ENABLE_MOCK", false),
 

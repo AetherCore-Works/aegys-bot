@@ -51,6 +51,11 @@ func main() {
 
 	guard := rbac.New(cfg.AdminUserIDs, cfg.AllowedUserIDs, cfg.DMOnly)
 	rt := router.New(cfg.BotName, guard, aiBackend, customCmds)
+	if cfg.SessionStorePath != "" {
+		if err := rt.SetSessionStore(cfg.SessionStorePath); err != nil {
+			log.Printf("[aegys] warning: session store init failed (%s): %v", cfg.SessionStorePath, err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

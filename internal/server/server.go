@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -44,23 +45,48 @@ func (s *Server) Routes() *http.ServeMux {
 			return
 		}
 		var body struct {
-			Platform  string `json:"platform"`
-			Recipient string `json:"recipient"`
-			Text      string `json:"text"`
+			Platform    string   `json:"platform"`
+			Recipient   string   `json:"recipient"`
+			Text        string   `json:"text"`
+			OutboxFiles []string `json:"outbox_files,omitempty"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 			return
 		}
-		if strings.TrimSpace(body.Platform) == "" || strings.TrimSpace(body.Recipient) == "" || strings.TrimSpace(body.Text) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "platform, recipient, and text are required"})
+		if strings.TrimSpace(body.Platform) == "" || strings.TrimSpace(body.Recipient) == "" || (strings.TrimSpace(body.Text) == "" && len(body.OutboxFiles) == 0) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "platform, recipient, and text or outbox_files are required"})
 			return
 		}
-		if err := s.Registry.Send(r.Context(), body.Platform, body.Recipient, body.Text); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-			return
+		if strings.TrimSpace(body.Text) != "" {
+			if err := s.Registry.Send(r.Context(), body.Platform, body.Recipient, body.Text); err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+				return
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		filesSent := 0
+		var fileErrors []string
+		for _, name := range body.OutboxFiles {
+			data, mimeType, err := s.Router.DownloadOutboxFile(r.Context(), name)
+			if err != nil {
+				fileErrors = append(fileErrors, fmt.Sprintf("%s: %v", name, err))
+				continue
+			}
+			if err := s.Registry.SendFile(r.Context(), body.Platform, body.Recipient, channels.FileAttachment{
+				Filename: name,
+				MimeType: mimeType,
+				Data:     data,
+			}); err != nil {
+				fileErrors = append(fileErrors, fmt.Sprintf("%s: %v", name, err))
+				continue
+			}
+			filesSent++
+		}
+		resp := map[string]any{"ok": true, "files_sent": filesSent}
+		if len(fileErrors) > 0 {
+			resp["file_errors"] = fileErrors
+		}
+		writeJSON(w, http.StatusOK, resp)
 	})
 
 	// Inbound WhatsApp webhook (Evolution API v2 or generic provider)

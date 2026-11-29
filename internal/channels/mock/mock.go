@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -18,10 +19,20 @@ type DeliveredMessage struct {
 	Text      string `json:"text"`
 }
 
+// DeliveredFile records outbound file attachments sent through the Mock channel.
+type DeliveredFile struct {
+	Recipient string `json:"recipient"`
+	Filename  string `json:"filename"`
+	MimeType  string `json:"mime_type"`
+	Caption   string `json:"caption,omitempty"`
+	Size      int    `json:"size"`
+}
+
 // Adapter provides an in-memory outbound sink and interactive CLI dev sandbox.
 type Adapter struct {
 	mu      sync.Mutex
 	History []DeliveredMessage
+	Files   []DeliveredFile
 }
 
 func NewAdapter() *Adapter {
@@ -34,6 +45,19 @@ func (a *Adapter) Send(_ context.Context, recipient, text string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.History = append(a.History, DeliveredMessage{Recipient: recipient, Text: text})
+	return nil
+}
+
+func (a *Adapter) SendFile(_ context.Context, recipient string, file channels.FileAttachment) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Files = append(a.Files, DeliveredFile{
+		Recipient: recipient,
+		Filename:  file.Filename,
+		MimeType:  file.MimeType,
+		Caption:   file.Caption,
+		Size:      len(file.Data),
+	})
 	return nil
 }
 

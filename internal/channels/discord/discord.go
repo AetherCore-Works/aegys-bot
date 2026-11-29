@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -43,22 +46,22 @@ func NewAdapter(token, appID, devGuildID string, r *router.Router) *Adapter {
 
 func (a *Adapter) Platform() string { return "discord" }
 
-// Send opens (or reuses) a Discord DM channel with recipient (user ID) and delivers formatted chunks.
-func (a *Adapter) Send(ctx context.Context, recipient, text string) error {
+// openDM opens (or reuses) a Discord DM channel with recipient (user ID).
+func (a *Adapter) openDM(ctx context.Context, recipient string) (string, error) {
 	if a.Token == "" {
-		return fmt.Errorf("DISCORD_BOT_TOKEN not configured")
+		return "", fmt.Errorf("DISCORD_BOT_TOKEN not configured")
 	}
 	chBody, _ := json.Marshal(map[string]string{"recipient_id": recipient})
 	chReq, err := http.NewRequestWithContext(ctx, http.MethodPost, a.APIBase+"/users/@me/channels", bytes.NewReader(chBody))
 	if err != nil {
-		return err
+		return "", err
 	}
 	chReq.Header.Set("Content-Type", "application/json")
 	chReq.Header.Set("Authorization", "Bot "+a.Token)
 
 	chResp, err := a.Client.Do(chReq)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var ch struct {
 		ID string `json:"id"`
@@ -66,14 +69,90 @@ func (a *Adapter) Send(ctx context.Context, recipient, text string) error {
 	if chResp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(chResp.Body, 512))
 		chResp.Body.Close()
-		return fmt.Errorf("discord open DM failed (%d): %s", chResp.StatusCode, strings.TrimSpace(string(errBody)))
+		return "", fmt.Errorf("discord open DM failed (%d): %s", chResp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 	_ = json.NewDecoder(chResp.Body).Decode(&ch)
 	chResp.Body.Close()
 	if ch.ID == "" {
-		return fmt.Errorf("discord returned empty DM channel id")
+		return "", fmt.Errorf("discord returned empty DM channel id")
 	}
-	return a.SendChannelMessage(ctx, ch.ID, text)
+	return ch.ID, nil
+}
+
+// Send opens (or reuses) a Discord DM channel with recipient (user ID) and delivers formatted chunks.
+func (a *Adapter) Send(ctx context.Context, recipient, text string) error {
+	chID, err := a.openDM(ctx, recipient)
+	if err != nil {
+		return err
+	}
+	return a.SendChannelMessage(ctx, chID, text)
+}
+
+// SendFile opens (or reuses) a Discord DM channel with recipient (user ID) and uploads a file attachment.
+func (a *Adapter) SendFile(ctx context.Context, recipient string, file channels.FileAttachment) error {
+	chID, err := a.openDM(ctx, recipient)
+	if err != nil {
+		return err
+	}
+	return a.SendChannelFile(ctx, chID, file)
+}
+
+// SendChannelFile uploads a binary attachment via multipart/form-data to a Discord channel ID.
+func (a *Adapter) SendChannelFile(ctx context.Context, channelID string, file channels.FileAttachment) error {
+	if a.Token == "" {
+		return fmt.Errorf("DISCORD_BOT_TOKEN not configured")
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+
+	if caption := strings.TrimSpace(file.Caption); caption != "" {
+		if len(caption) > 1900 {
+			caption = caption[:1900]
+		}
+		payloadRaw, _ := json.Marshal(map[string]string{"content": caption})
+		if err := mw.WriteField("payload_json", string(payloadRaw)); err != nil {
+			return err
+		}
+	}
+
+	filename := strings.TrimSpace(file.Filename)
+	if filename == "" {
+		filename = "attachment.bin"
+	}
+	mimeType := strings.TrimSpace(file.MimeType)
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="files[0]"; filename="%s"`, strings.ReplaceAll(filename, `"`, "_")))
+	h.Set("Content-Type", mimeType)
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(file.Data); err != nil {
+		return err
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.APIBase+"/channels/"+channelID+"/messages", &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bot "+a.Token)
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("discord sendFile failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	return nil
 }
 
 // SendChannelMessage posts formatted text chunks to a Discord channel ID.
@@ -113,6 +192,8 @@ func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 	commands := []map[string]any{
 		{"name": "ping", "description": "Check Aegys uptime and latency"},
 		{"name": "status", "description": "Check backend and host health (admin)"},
+		{"name": "cockpit", "description": "Show host telemetry and container summary (admin)"},
+		{"name": "outbox", "description": "List or download host outbox files (admin)"},
 		{"name": "tasks", "description": "List scheduled backend tasks (admin)"},
 		{"name": "wol", "description": "Send Wake-on-LAN packet (admin)"},
 		{"name": "reset", "description": "Reset your AI conversation session"},
@@ -268,6 +349,63 @@ func (a *Adapter) runGatewaySession(ctx context.Context) error {
 	}
 }
 
+func (a *Adapter) sendTyping(ctx context.Context, channelID string) {
+	if a.Token == "" || channelID == "" {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.APIBase+"/channels/"+channelID+"/typing", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bot "+a.Token)
+	if resp, err := a.Client.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+func (a *Adapter) startTypingLoop(ctx context.Context, channelID string) func() {
+	typingCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.sendTyping(typingCtx, channelID)
+		ticker := time.NewTicker(8 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-typingCtx.Done():
+				return
+			case <-ticker.C:
+				a.sendTyping(typingCtx, channelID)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func (a *Adapter) deliverOutboxFiles(ctx context.Context, channelID string, files []string) {
+	if channelID == "" || len(files) == 0 {
+		return
+	}
+	for _, name := range files {
+		data, mimeType, err := a.Router.DownloadOutboxFile(ctx, name)
+		if err != nil {
+			log.Printf("[discord] outbox download %q failed: %v", name, err)
+			continue
+		}
+		if err := a.SendChannelFile(ctx, channelID, channels.FileAttachment{
+			Filename: name,
+			MimeType: mimeType,
+			Data:     data,
+		}); err != nil {
+			log.Printf("[discord] outbox sendFile %q failed: %v", name, err)
+		}
+	}
+}
+
 func (a *Adapter) handleMessageCreate(ctx context.Context, raw json.RawMessage) {
 	var ev struct {
 		ChannelID string `json:"channel_id"`
@@ -281,19 +419,29 @@ func (a *Adapter) handleMessageCreate(ctx context.Context, raw json.RawMessage) 
 	if err := json.Unmarshal(raw, &ev); err != nil || ev.Author.Bot || strings.TrimSpace(ev.Content) == "" {
 		return
 	}
+	isDM := ev.GuildID == ""
+	var stopTyping func()
+	if a.Router.IsAllowed("discord", ev.Author.ID, isDM) {
+		stopTyping = a.startTypingLoop(ctx, ev.ChannelID)
+	}
 	res := a.Router.Handle(ctx, router.InboundMessage{
 		Platform: "discord",
 		UserID:   ev.Author.ID,
 		ChatID:   ev.ChannelID,
 		Text:     ev.Content,
-		IsDM:     ev.GuildID == "",
+		IsDM:     isDM,
 	})
+	if stopTyping != nil {
+		stopTyping()
+	}
 	if !res.Allowed {
 		return
 	}
 	if err := a.SendChannelMessage(ctx, ev.ChannelID, res.Text); err != nil {
 		log.Printf("[discord] reply error: %v", err)
+		return
 	}
+	a.deliverOutboxFiles(ctx, ev.ChannelID, res.OutboxFiles)
 }
 
 func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessage) {
@@ -395,6 +543,7 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 			}
 		}
 	}
+	a.deliverOutboxFiles(ctx, ev.Channel.ID, res.OutboxFiles)
 }
 
 func (a *Adapter) postJSON(ctx context.Context, method, endpoint string, payload any) error {

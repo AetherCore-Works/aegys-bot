@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -330,4 +332,74 @@ func (g *AgyGateway) DecideProposal(ctx context.Context, proposalID string, appr
 		return fmt.Sprintf("Proposal `%s` approved on agy-gateway.", proposalID), nil
 	}
 	return fmt.Sprintf("Proposal `%s` rejected on agy-gateway.", proposalID), nil
+}
+
+const maxOutboxDownloadBytes = 20 << 20 // 20 MiB
+
+// ListOutbox lists downloadable files exposed by agy-gateway's /api/outbox endpoint.
+func (g *AgyGateway) ListOutbox(ctx context.Context) ([]OutboxFileInfo, error) {
+	var res struct {
+		Files []OutboxFileInfo `json:"files"`
+	}
+	if _, err := g.doJSON(ctx, http.MethodGet, "/api/outbox", nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Files, nil
+}
+
+// DownloadOutboxFile validates filename against path traversal and downloads it from /api/outbox/{filename}.
+func (g *AgyGateway) DownloadOutboxFile(ctx context.Context, filename string) ([]byte, string, error) {
+	trimmed := strings.TrimSpace(filename)
+	clean := filepath.Base(trimmed)
+	if trimmed == "" || clean == "." || clean == ".." || clean != trimmed || strings.ContainsAny(trimmed, `/\`) {
+		return nil, "", fmt.Errorf("invalid outbox filename %q", filename)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.BaseURL+"/api/outbox/"+url.PathEscape(clean), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if g.Secret != "" {
+		req.Header.Set("Authorization", "Bearer "+g.Secret)
+	}
+
+	resp, err := g.Client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, "", fmt.Errorf("agy-gateway GET /api/outbox/%s failed (%d): %s", clean, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxOutboxDownloadBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > maxOutboxDownloadBytes {
+		return nil, "", fmt.Errorf("outbox file %q exceeds 20 MiB limit", clean)
+	}
+
+	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if idx := strings.Index(contentType, ";"); idx != -1 {
+		contentType = strings.TrimSpace(contentType[:idx])
+	}
+	if contentType == "" {
+		contentType = mime.TypeByExtension(filepath.Ext(clean))
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return data, contentType, nil
+}
+
+// CockpitOverview fetches host telemetry and container status from /api/cockpit/overview.
+func (g *AgyGateway) CockpitOverview(ctx context.Context) (map[string]any, error) {
+	var res map[string]any
+	if _, err := g.doJSON(ctx, http.MethodGet, "/api/cockpit/overview", nil, &res); err != nil {
+		return nil, err
+	}
+	return res, nil
 }

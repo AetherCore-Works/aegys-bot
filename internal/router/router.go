@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -135,6 +136,10 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 			return r.handleFeedback(ctx, msg, role, arg)
 		case "/evolution":
 			return r.handleEvolution(ctx, role, arg)
+		case "/outbox":
+			return r.handleOutbox(ctx, role, arg)
+		case "/cockpit":
+			return r.handleCockpit(ctx, role)
 		case "/ask":
 			if arg == "" {
 				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
@@ -277,6 +282,127 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 }
 
 // IsAllowed checks RBAC authorization without invoking any backend or mutating sessions.
+// DownloadOutboxFile fetches an attachment from an OutboxBackend.
+func (r *Router) DownloadOutboxFile(ctx context.Context, filename string) ([]byte, string, error) {
+	ob, ok := r.ai.(backend.OutboxBackend)
+	if !ok {
+		return nil, "", fmt.Errorf("backend `%s` does not support outbox downloads", r.ai.Name())
+	}
+	return ob.DownloadOutboxFile(ctx, filename)
+}
+
+func (r *Router) handleOutbox(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/outbox")
+	}
+	ob, ok := r.ai.(backend.OutboxBackend)
+	if !ok {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Outbox is not supported by backend `%s`.", r.ai.Name())}
+	}
+
+	filename := strings.TrimSpace(arg)
+	if filename != "" {
+		clean := filepath.Base(filename)
+		if clean == "." || clean == ".." || clean != filename || strings.ContainsAny(filename, `/\`) {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Invalid outbox filename `%s`.", filename)}
+		}
+		return Response{
+			Allowed:     true,
+			Path:        "fast",
+			Role:        role.String(),
+			Text:        fmt.Sprintf("Sending outbox file `%s`...", clean),
+			OutboxFiles: []string{clean},
+		}
+	}
+
+	files, err := ob.ListOutbox(ctx)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to list outbox: %v", err)}
+	}
+	if len(files) == 0 {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Outbox is empty."}
+	}
+
+	var b strings.Builder
+	b.WriteString("**Outbox Files**\n")
+	buttons := make([]ActionButton, 0, min(len(files), 6))
+	for i, f := range files {
+		b.WriteString(fmt.Sprintf("- `%s` (%s)\n", f.Name, formatBytes(f.Size)))
+		if i < 6 {
+			buttons = append(buttons, ActionButton{
+				Label:   "📎 " + f.Name,
+				Command: "/outbox " + f.Name,
+			})
+		}
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String()), Buttons: buttons}
+}
+
+func (r *Router) handleCockpit(ctx context.Context, role rbac.Role) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/cockpit")
+	}
+	cb, ok := r.ai.(backend.CockpitBackend)
+	if !ok {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Cockpit is not supported by backend `%s`.", r.ai.Name())}
+	}
+	ov, err := cb.CockpitOverview(ctx)
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Cockpit unavailable: %v", err)}
+	}
+
+	var b strings.Builder
+	b.WriteString("**Host Cockpit Overview**\n")
+	if host, ok := ov["host"].(string); ok && host != "" {
+		b.WriteString(fmt.Sprintf("- Host: `%s`\n", host))
+	}
+	if cpu, ok := asFloat(ov["cpu_pct"]); ok {
+		b.WriteString(fmt.Sprintf("- CPU: `%.1f%%`\n", cpu))
+	}
+	if ramUsed, okU := asFloat(ov["ram_used_mb"]); okU {
+		if ramTotal, okT := asFloat(ov["ram_total_mb"]); okT && ramTotal > 0 {
+			b.WriteString(fmt.Sprintf("- RAM: `%.0f / %.0f MB`\n", ramUsed, ramTotal))
+		}
+	}
+	if gpuTemp, ok := asFloat(ov["gpu_temp_c"]); ok {
+		line := fmt.Sprintf("- GPU: `%.0f°C`", gpuTemp)
+		if vramUsed, okU := asFloat(ov["vram_used_mb"]); okU {
+			if vramTotal, okT := asFloat(ov["vram_total_mb"]); okT && vramTotal > 0 {
+				line += fmt.Sprintf(" (VRAM `%.0f / %.0f MB`)", vramUsed, vramTotal)
+			}
+		}
+		b.WriteString(line + "\n")
+	}
+	if avail, ok := ov["docker_available"].(bool); ok {
+		if !avail {
+			b.WriteString("- Docker: `unavailable`\n")
+		} else if containers, okC := ov["containers"].([]any); okC {
+			b.WriteString(fmt.Sprintf("- Docker Containers: `%d`\n", len(containers)))
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "**Host Cockpit Overview**" {
+		out += "\n- Status: `online` (no telemetry fields reported)"
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: out}
+}
+
+func asFloat(v any) (float64, bool) {
+	n, ok := v.(float64)
+	return n, ok
+}
+
+func formatBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
 func (r *Router) IsAllowed(platform, userID string, isDM bool) bool {
 	return r.guard.RoleFor(platform, userID, isDM) != rbac.RoleDenied
 }
@@ -394,6 +520,8 @@ func (r *Router) helpText(role rbac.Role) string {
 	b.WriteString("- `/feedback <up|down|note>` — Send feedback to evolution telemetry\n")
 	if rbac.CanExecute(role, rbac.RoleAdmin) {
 		b.WriteString("- `/status` — Backend & host health check *(admin)*\n")
+		b.WriteString("- `/cockpit` — Host telemetry & container summary *(admin)*\n")
+		b.WriteString("- `/outbox [file]` — List or download outbox attachments *(admin)*\n")
 		b.WriteString("- `/tasks` — List scheduled backend automations *(admin)*\n")
 		b.WriteString("- `/run <id>` — Trigger an automation immediately *(admin)*\n")
 		b.WriteString("- `/wol` — Send Wake-on-LAN packet *(admin)*\n")

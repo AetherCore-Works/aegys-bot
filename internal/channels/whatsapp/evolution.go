@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -111,6 +113,50 @@ func (e *EvolutionProvider) SendText(ctx context.Context, recipient, text string
 			return fmt.Errorf("evolution sendText failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 		}
 		resp.Body.Close()
+	}
+	return nil
+}
+
+func (e *EvolutionProvider) SendMedia(ctx context.Context, recipient string, file channels.FileAttachment) error {
+	if e.BaseURL == "" || e.Instance == "" {
+		return fmt.Errorf("evolution api url or instance not configured")
+	}
+	mediaType := "document"
+	if strings.HasPrefix(strings.ToLower(file.MimeType), "image/") && !strings.Contains(strings.ToLower(file.MimeType), "svg") {
+		mediaType = "image"
+	}
+	mimeType := strings.TrimSpace(file.MimeType)
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	endpoint := fmt.Sprintf("%s/message/sendMedia/%s", e.BaseURL, e.Instance)
+	raw, err := json.Marshal(map[string]any{
+		"number":    recipient,
+		"mediatype": mediaType,
+		"mimetype":  mimeType,
+		"caption":   format.ForChannel("whatsapp", file.Caption),
+		"media":     base64.StdEncoding.EncodeToString(file.Data),
+		"fileName":  file.Filename,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if e.APIKey != "" {
+		req.Header.Set("apikey", e.APIKey)
+	}
+	resp, err := e.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("evolution sendMedia failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 	return nil
 }

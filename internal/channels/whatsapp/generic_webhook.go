@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -89,6 +91,40 @@ func (g *GenericWebhookProvider) SendText(ctx context.Context, recipient, text s
 			return fmt.Errorf("generic whatsapp send failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 		}
 		resp.Body.Close()
+	}
+	return nil
+}
+
+func (g *GenericWebhookProvider) SendMedia(ctx context.Context, recipient string, file channels.FileAttachment) error {
+	if g.SendURL == "" {
+		return fmt.Errorf("WHATSAPP_GENERIC_SEND_URL not configured")
+	}
+	raw, err := json.Marshal(map[string]string{
+		"recipient":    recipient,
+		"caption":      format.ForChannel("whatsapp", file.Caption),
+		"filename":     file.Filename,
+		"mime_type":    file.MimeType,
+		"media_base64": base64.StdEncoding.EncodeToString(file.Data),
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.SendURL, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if g.AuthToken != "" {
+		req.Header.Set("Authorization", "Bearer "+g.AuthToken)
+	}
+	resp, err := g.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("generic whatsapp sendMedia failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 	return nil
 }

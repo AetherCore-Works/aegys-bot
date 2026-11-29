@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
+	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -68,5 +71,81 @@ func TestTelegramMarkdownFallbackOn400(t *testing.T) {
 	}
 	if attempts != 2 || lastParseMode != nil {
 		t.Fatalf("expected 2 attempts with plain-text fallback, got attempts=%d lastParseMode=%v", attempts, lastParseMode)
+	}
+}
+
+type slowMockBackend struct {
+	*backend.Mock
+}
+
+func (s *slowMockBackend) Ask(ctx context.Context, req backend.AskRequest) (backend.AskResponse, error) {
+	time.Sleep(25 * time.Millisecond)
+	return s.Mock.Ask(ctx, req)
+}
+
+func TestTelegramSendFileAndTyping(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	var photoCT, docCT string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/botfake-token/sendPhoto":
+			photoCT = r.Header.Get("Content-Type")
+		case "/botfake-token/sendDocument":
+			docCT = r.Header.Get("Content-Type")
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	guard := rbac.New([]string{"telegram:100"}, nil, true)
+	rt := router.New("Aegys", guard, &slowMockBackend{Mock: backend.NewMock()}, nil)
+	adapter := NewAdapter("fake-token", rt)
+	adapter.BaseURL = srv.URL
+
+	if err := adapter.SendFile(context.Background(), "100", channels.FileAttachment{
+		Filename: "chart.png",
+		MimeType: "image/png",
+		Caption:  "Summary chart",
+		Data:     []byte("png-bytes"),
+	}); err != nil {
+		t.Fatalf("SendFile image failed: %v", err)
+	}
+	if err := adapter.SendFile(context.Background(), "100", channels.FileAttachment{
+		Filename: "report.pdf",
+		MimeType: "application/pdf",
+		Data:     []byte("pdf-bytes"),
+	}); err != nil {
+		t.Fatalf("SendFile doc failed: %v", err)
+	}
+
+	upd := Update{UpdateID: 2}
+	upd.Message = &struct {
+		Chat struct {
+			ID   int64  `json:"id"`
+			Type string `json:"type"`
+		} `json:"chat"`
+		From struct {
+			ID int64 `json:"id"`
+		} `json:"from"`
+		Text string `json:"text"`
+	}{Text: "/ask hello"}
+	upd.Message.Chat.ID = 100
+	upd.Message.Chat.Type = "private"
+	upd.Message.From.ID = 100
+	if err := adapter.HandleUpdate(context.Background(), upd); err != nil {
+		t.Fatalf("HandleUpdate failed: %v", err)
+	}
+
+	if !strings.Contains(photoCT, "multipart/form-data") || !strings.Contains(docCT, "multipart/form-data") {
+		t.Fatalf("expected multipart uploads, got photo=%q doc=%q", photoCT, docCT)
+	}
+	joined := strings.Join(paths, ",")
+	if !strings.Contains(joined, "sendChatAction") || !strings.Contains(joined, "sendPhoto") || !strings.Contains(joined, "sendDocument") {
+		t.Fatalf("expected sendChatAction/sendPhoto/sendDocument calls, got %v", paths)
 	}
 }

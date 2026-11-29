@@ -117,3 +117,62 @@ func TestRouterEvolutionAndFeedback(t *testing.T) {
 		t.Fatalf("unexpected /evolution approve: %+v", appEvo)
 	}
 }
+
+type fakeOutboxCockpitBackend struct {
+	*backend.Mock
+}
+
+func (f *fakeOutboxCockpitBackend) ListOutbox(_ context.Context) ([]backend.OutboxFileInfo, error) {
+	return []backend.OutboxFileInfo{{Name: "summary.pdf", Size: 2048}}, nil
+}
+
+func (f *fakeOutboxCockpitBackend) DownloadOutboxFile(_ context.Context, filename string) ([]byte, string, error) {
+	return []byte("pdf"), "application/pdf", nil
+}
+
+func (f *fakeOutboxCockpitBackend) CockpitOverview(_ context.Context) (map[string]any, error) {
+	return map[string]any{
+		"host":             "CachyCore",
+		"cpu_pct":          18.4,
+		"ram_used_mb":      8192.0,
+		"ram_total_mb":     32768.0,
+		"gpu_temp_c":       52.0,
+		"vram_used_mb":     4096.0,
+		"vram_total_mb":    16384.0,
+		"docker_available": true,
+		"containers":       []any{"c1", "c2", "c3"},
+	}, nil
+}
+
+func TestRouterOutboxAndCockpit(t *testing.T) {
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, &fakeOutboxCockpitBackend{Mock: backend.NewMock()}, nil)
+	ctx := context.Background()
+
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/outbox", IsDM: true}); res.Path != "denied" {
+		t.Fatalf("expected /outbox denied for user, got %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/cockpit", IsDM: true}); res.Path != "denied" {
+		t.Fatalf("expected /cockpit denied for user, got %+v", res)
+	}
+
+	listRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/outbox", IsDM: true})
+	if listRes.Path != "fast" || !strings.Contains(listRes.Text, "summary.pdf") || len(listRes.Buttons) != 1 {
+		t.Fatalf("unexpected /outbox list: %+v", listRes)
+	}
+
+	dlRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/outbox summary.pdf", IsDM: true})
+	if dlRes.Path != "fast" || len(dlRes.OutboxFiles) != 1 || dlRes.OutboxFiles[0] != "summary.pdf" {
+		t.Fatalf("unexpected /outbox file response: %+v", dlRes)
+	}
+
+	badRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/outbox ../etc/passwd", IsDM: true})
+	if len(badRes.OutboxFiles) != 0 || !strings.Contains(badRes.Text, "Invalid") {
+		t.Fatalf("expected invalid filename rejection, got %+v", badRes)
+	}
+
+	cockpitRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/cockpit", IsDM: true})
+	if cockpitRes.Path != "fast" || !strings.Contains(cockpitRes.Text, "CachyCore") || !strings.Contains(cockpitRes.Text, "Docker Containers: `3`") {
+		t.Fatalf("unexpected /cockpit response: %+v", cockpitRes)
+	}
+}

@@ -54,8 +54,8 @@ flowchart LR
   - Deterministic system commands execute in milliseconds at zero LLM token cost.
   - Free-text prompts, `/ask`, and declarative custom commands (`config/commands.example.json`) route to your chosen AI backend (`agy-gateway`, `ollama`, `openai`, or `mock`).
 - **2-Tier RBAC + Outbound Notify API:**
-  - `ADMIN_USER_IDS`: Full access (`/status`, `/tasks`, `/run`, `/wol`, AI).
-  - `ALLOWED_USER_IDS`: Safe commands (`/ping`, `/whoami`, `/reset`) and AI chat.
+  - `ADMIN_USER_IDS`: Full access (`/status`, `/tasks`, `/run`, `/wol`, `/evolution`, AI).
+  - `ALLOWED_USER_IDS`: Safe commands (`/ping`, `/whoami`, `/reset`, `/feedback`) and AI chat.
   - `POST /api/v1/notify`: Authenticated outbound notification endpoint for scripts, homelab monitors, and CI pipelines — recipients receive alerts without gaining inbound command access.
 - **Zero-Token Developer Sandbox (`--dev-cli`):**
   - Contributors can clone and test RBAC, commands, and channel formatting in seconds with zero API keys or external servers.

@@ -56,6 +56,10 @@ type Settings struct {
 	WhatsAppGenericSendURL  string
 	WhatsAppGenericAuthTok  string
 
+	// Optional Disbox integration
+	DisboxURL      string
+	DisboxAPIToken string
+
 	// Optional DevHub (GitHub webhooks + /gh summary)
 	EnableDevHub        bool
 	DevHubWebhookSecret string
@@ -116,6 +120,9 @@ func Load(dotenvPath string) Settings {
 		EvolutionAPIKey:        strings.TrimSpace(os.Getenv("EVOLUTION_API_KEY")),
 		WhatsAppGenericSendURL: strings.TrimRight(strings.TrimSpace(os.Getenv("WHATSAPP_GENERIC_SEND_URL")), "/"),
 		WhatsAppGenericAuthTok: strings.TrimSpace(os.Getenv("WHATSAPP_GENERIC_AUTH_TOKEN")),
+
+		DisboxURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("DISBOX_URL")), "/"),
+		DisboxAPIToken: strings.TrimSpace(os.Getenv("DISBOX_API_TOKEN")),
 
 		EnableDevHub:        boolEnv("ENABLE_DEVHUB", false),
 		DevHubWebhookSecret: strings.TrimSpace(os.Getenv("DEVHUB_GITHUB_WEBHOOK_SECRET")),

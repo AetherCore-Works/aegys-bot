@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
+	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 )
 
@@ -344,5 +345,43 @@ func TestRouterDevHubCommand(t *testing.T) {
 	}
 	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/gh issue org/repo 7", IsDM: true}); !strings.Contains(res.Text, "Issue summary: org/repo") {
 		t.Fatalf("unexpected /gh issue response: %+v", res)
+	}
+}
+
+type fakeDisboxClient struct{}
+
+func (f *fakeDisboxClient) Queue(context.Context) ([]disbox.QueueItem, error) {
+	return []disbox.QueueItem{{ID: "q1", Name: "Debian ISO", Status: "downloading", Progress: 50, Speed: "5 MB/s"}}, nil
+}
+func (f *fakeDisboxClient) History(context.Context, int) ([]disbox.HistoryItem, error) {
+	return []disbox.HistoryItem{{ID: "h1", Name: "Fedora ISO", Status: "completed", SizeHuman: "2.1 GB"}}, nil
+}
+func (f *fakeDisboxClient) AddTorrent(_ context.Context, magnet string) (string, error) {
+	return "Queued " + magnet, nil
+}
+func (f *fakeDisboxClient) Search(_ context.Context, query, _ string) ([]disbox.SearchResult, error) {
+	return []disbox.SearchResult{{Title: "Matrix", Year: "1999", Quality: "1080p"}}, nil
+}
+
+func TestRouterDisboxFastPath(t *testing.T) {
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, backend.NewMock(), nil)
+	r.SetDisbox(&fakeDisboxClient{})
+	ctx := context.Background()
+
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/fila", IsDM: true}); res.Path != "denied" {
+		t.Fatalf("expected /fila denied for user, got %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/fila", IsDM: true}); !strings.Contains(res.Text, "Debian ISO") {
+		t.Fatalf("unexpected /fila response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/historico 5", IsDM: true}); !strings.Contains(res.Text, "Fedora ISO") {
+		t.Fatalf("unexpected /historico response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/dl magnet:?xt=urn:btih:abc", IsDM: true}); !strings.Contains(res.Text, "Queued magnet:") {
+		t.Fatalf("unexpected /dl response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/buscar Matrix", IsDM: true}); !strings.Contains(res.Text, "Matrix") {
+		t.Fatalf("unexpected /buscar response: %+v", res)
 	}
 }

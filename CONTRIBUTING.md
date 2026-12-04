@@ -45,3 +45,13 @@ go run ./cmd/aegys --dev-cli
 1. Create a feature branch from `main` (`feat/...`, `fix/...`, `docs/...`).
 2. Keep commit messages and PR descriptions in English.
 3. Ensure `go vet ./...` and `go test -race ./...` pass locally before opening a PR.
+
+## Safe Sandboxing (`ai-jail` + `compose.sandbox.yaml`)
+
+When testing AI coding agents or untrusted prompts locally without risking host credentials:
+
+- **Agent-level OS sandbox ([`akitaonrails/ai-jail`](https://github.com/akitaonrails/ai-jail)):** Copy `.ai-jail.example` to `.ai-jail` (or pass `--config .ai-jail.example`) to isolate your coding agent inside this repository using Linux Bubblewrap (or macOS sandbox-exec) with `~/.ssh`, `~/.aws`, and `.env*` hidden.
+- **Runtime container sandbox (`compose.sandbox.yaml`):** Runs Aegys in `AI_BACKEND=mock` mode with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `internal: true` network, and no production `.env`:
+  ```bash
+  docker compose -f compose.sandbox.yaml up --build
+  ```

@@ -1,0 +1,24 @@
+[
+  {
+    "entity_id": "light.bedroom",
+    "name": "Bedroom Light",
+    "domain": "light",
+    "room": "bedroom",
+    "aliases": ["luz do quarto", "quarto", "abajur", "bedroom light"],
+    "default_for_users": ["mock:admin"]
+  },
+  {
+    "entity_id": "switch.living_room_fan",
+    "name": "Living Room Fan",
+    "domain": "switch",
+    "room": "living_room",
+    "aliases": ["ventilador da sala", "ventilador", "sala", "living room fan"]
+  },
+  {
+    "entity_id": "climate.bedroom_ac",
+    "name": "Bedroom AC",
+    "domain": "climate",
+    "room": "bedroom",
+    "aliases": ["ar condicionado", "ar do quarto", "ac", "clima", "bedroom ac"]
+  }
+]

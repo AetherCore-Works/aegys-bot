@@ -11,6 +11,7 @@ import (
 
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
+	"github.com/AetherCore-Works/aegys-bot/internal/homeassistant"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
@@ -434,5 +435,49 @@ func TestRouterUTCPFastPath(t *testing.T) {
 	}
 	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/utcp call demo.ping", IsDM: true}); !strings.Contains(res.Text, `"ok":true`) {
 		t.Fatalf("unexpected /utcp call response: %+v", res)
+	}
+}
+
+func TestRouterHomeAssistantCommand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/services/light/turn_on":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/states/light.bedroom":
+			_, _ = w.Write([]byte(`{"entity_id":"light.bedroom","state":"on"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	catPath := filepath.Join(dir, "entities.json")
+	if err := os.WriteFile(catPath, []byte(`[
+		{"entity_id":"light.bedroom","name":"Bedroom Light","domain":"light","aliases":["luz do quarto"]}
+	]`), 0o600); err != nil {
+		t.Fatalf("write catalog: %v", err)
+	}
+	cat, err := homeassistant.LoadCatalog(catPath)
+	if err != nil {
+		t.Fatalf("LoadCatalog: %v", err)
+	}
+
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, backend.NewMock(), nil)
+	r.SetHomeAssistant(homeassistant.NewClient(srv.URL, "tok"), cat)
+	ctx := context.Background()
+
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/casa list", IsDM: true}); res.Path != "denied" {
+		t.Fatalf("expected /casa denied for user, got %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/casa list", IsDM: true}); !strings.Contains(res.Text, "light.bedroom") {
+		t.Fatalf("unexpected /casa list response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/casa ligar luz do quarto", IsDM: true}); res.Path != "fast" || !strings.Contains(res.Text, "turn_on") {
+		t.Fatalf("unexpected /casa turn_on response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/casa status luz do quarto", IsDM: true}); res.Path != "fast" || !strings.Contains(res.Text, "**on**") {
+		t.Fatalf("unexpected /casa status response: %+v", res)
 	}
 }

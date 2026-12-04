@@ -69,6 +69,11 @@ type Settings struct {
 	// Optional Generic UTCP Runtime
 	EnableUTCP     bool
 	UTCPManualsDir string
+
+	// Optional Home Assistant IoT
+	HomeAssistantURL          string
+	HomeAssistantToken        string
+	HomeAssistantEntitiesFile string
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -135,6 +140,10 @@ func Load(dotenvPath string) Settings {
 
 		EnableUTCP:     boolEnv("ENABLE_UTCP", false),
 		UTCPManualsDir: envOr("UTCP_MANUALS_DIR", "./config"),
+
+		HomeAssistantURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("HOMEASSISTANT_URL")), "/"),
+		HomeAssistantToken:        strings.TrimSpace(os.Getenv("HOMEASSISTANT_TOKEN")),
+		HomeAssistantEntitiesFile: envOr("HOMEASSISTANT_ENTITIES_FILE", "config/homeassistant.entities.example.json"),
 	}
 }
 

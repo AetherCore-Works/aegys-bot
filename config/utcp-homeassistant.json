@@ -1,0 +1,39 @@
+{
+  "manual_version": "1.0.0",
+  "utcp_version": "0.1.0",
+  "name": "homeassistant",
+  "description": "Direct Home Assistant REST API endpoints for reading entity states and calling device services.",
+  "base_url": "${HOMEASSISTANT_URL}",
+  "auth": {
+    "type": "bearer",
+    "token": "${HOMEASSISTANT_TOKEN}"
+  },
+  "headers": {
+    "Accept": "application/json"
+  },
+  "tools": [
+    {
+      "name": "homeassistant.list_states",
+      "description": "List all entity states currently registered in Home Assistant.",
+      "method": "GET",
+      "path": "/api/states"
+    },
+    {
+      "name": "homeassistant.get_state",
+      "description": "Get the current state and attributes for a specific entity_id.",
+      "method": "GET",
+      "path": "/api/states/{entity_id}"
+    },
+    {
+      "name": "homeassistant.call_service",
+      "description": "Invoke a Home Assistant service (e.g. light/turn_on, switch/turn_off, climate/set_temperature).",
+      "method": "POST",
+      "path": "/api/services/{domain}/{service}",
+      "body_schema": {
+        "entity_id": "string (e.g. light.bedroom)",
+        "brightness_pct": "integer 0..100 (optional, for lights)",
+        "temperature": "number (optional, for climate)"
+      }
+    }
+  ]
+}

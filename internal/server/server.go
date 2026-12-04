@@ -13,6 +13,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/telegram"
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/whatsapp"
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
+	"github.com/AetherCore-Works/aegys-bot/internal/devhub"
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
@@ -171,6 +172,49 @@ func (s *Server) Routes() *http.ServeMux {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	// Inbound GitHub webhook (active when ENABLE_DEVHUB=true)
+	mux.HandleFunc("POST /webhooks/github", func(w http.ResponseWriter, r *http.Request) {
+		if !s.Cfg.EnableDevHub {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "devhub is disabled (set ENABLE_DEVHUB=true)"})
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to read request body"})
+			return
+		}
+		if s.Cfg.DevHubWebhookSecret != "" {
+			if !devhub.VerifySignature(s.Cfg.DevHubWebhookSecret, raw, r.Header.Get("X-Hub-Signature-256")) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid github webhook signature"})
+				return
+			}
+		}
+		notif, ok, err := devhub.ParseWebhook(r.Header.Get("X-GitHub-Event"), raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid github webhook payload"})
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ignored": true})
+			return
+		}
+		sent := 0
+		for _, entry := range s.Cfg.DevHubNotifyTargets {
+			platform, recipient, valid := strings.Cut(strings.TrimSpace(entry), ":")
+			platform = strings.TrimSpace(platform)
+			recipient = strings.TrimSpace(recipient)
+			if !valid || platform == "" || recipient == "" {
+				continue
+			}
+			if err := s.Registry.Send(r.Context(), platform, recipient, notif.Text); err != nil {
+				log.Printf("[devhub] notify %s:%s failed: %v", platform, recipient, err)
+				continue
+			}
+			sent++
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "event": notif.Event, "sent": sent})
 	})
 
 	// Local Developer Simulator (active only when ENABLE_MOCK=true)

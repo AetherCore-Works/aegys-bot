@@ -1,0 +1,35 @@
+{
+  "manual_version": "1.0.0",
+  "utcp_version": "0.1.0",
+  "name": "github",
+  "description": "Direct GitHub REST API v3 endpoints for PRs, issues, and workflow runs (zero MCP server overhead).",
+  "base_url": "https://api.github.com",
+  "auth": {
+    "type": "bearer",
+    "token": "${DEVHUB_GITHUB_TOKEN}"
+  },
+  "headers": {
+    "Accept": "application/vnd.github+json"
+  },
+  "tools": [
+    {
+      "name": "github.get_pr",
+      "description": "Fetch pull request metadata, author, and diff stats.",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/pulls/{pull_number}"
+    },
+    {
+      "name": "github.get_issue",
+      "description": "Fetch issue metadata, labels, and body.",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/issues/{issue_number}"
+    },
+    {
+      "name": "github.list_workflow_runs",
+      "description": "List recent GitHub Actions workflow runs for a repository.",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/actions/runs",
+      "query_params": ["per_page", "status"]
+    }
+  ]
+}

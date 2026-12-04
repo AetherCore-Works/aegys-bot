@@ -18,6 +18,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/telegram"
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/whatsapp"
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
+	"github.com/AetherCore-Works/aegys-bot/internal/devhub"
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
@@ -60,6 +61,9 @@ func main() {
 	}
 	if cfg.DisboxURL != "" {
 		rt.SetDisbox(disbox.NewClient(cfg.DisboxURL, cfg.DisboxAPIToken))
+	}
+	if cfg.EnableDevHub {
+		rt.SetDevHub(devhub.NewClient(cfg.DevHubGitHubToken))
 	}
 	if cfg.EnableUTCP {
 		utcpReg, err := utcp.LoadDir(cfg.UTCPManualsDir)

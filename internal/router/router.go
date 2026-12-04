@@ -65,6 +65,12 @@ type Response struct {
 	OutboxFiles []string       `json:"outbox_files,omitempty"`
 }
 
+// DevHubClient abstracts GitHub REST lookups for /gh Fast-Path commands.
+type DevHubClient interface {
+	GetPRSummary(ctx context.Context, owner, repo string, number int) (string, error)
+	GetIssueSummary(ctx context.Context, owner, repo string, number int) (string, error)
+}
+
 // Router implements Aegys's Hybrid Routing architecture (Fast-Path vs AI-Path) with RBAC.
 type Router struct {
 	botName   string
@@ -77,8 +83,16 @@ type Router struct {
 	sessions map[string]string // "platform:chatID" -> conversationID
 	pending  map[string]pendingAction
 	store    *SessionStore
+	devhub   DevHubClient
 	disbox   DisboxClient
 	utcp     *utcp.Registry
+}
+
+// SetDevHub attaches an optional DevHub GitHub client for /gh commands.
+func (r *Router) SetDevHub(c DevHubClient) {
+	r.mu.Lock()
+	r.devhub = c
+	r.mu.Unlock()
 }
 
 // SetDisbox attaches an optional Disbox REST client for Fast-Path media commands.
@@ -202,6 +216,8 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 			return r.handleOutbox(ctx, role, arg)
 		case "/cockpit":
 			return r.handleCockpit(ctx, role)
+		case "/gh":
+			return r.handleDevHub(ctx, role, arg)
 		case "/fila":
 			return r.handleDisboxQueue(ctx, role)
 		case "/historico":
@@ -726,6 +742,44 @@ func formatBytes(n int64) string {
 	}
 }
 
+func (r *Router) handleDevHub(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/gh")
+	}
+	r.mu.RLock()
+	dh := r.devhub
+	r.mu.RUnlock()
+	if dh == nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "DevHub is not enabled (`ENABLE_DEVHUB=true`)."}
+	}
+	fields := strings.Fields(strings.TrimSpace(arg))
+	if len(fields) != 3 {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/gh <pr|issue> <owner/repo> <number>`"}
+	}
+	kind := strings.ToLower(fields[0])
+	owner, repo, ok := strings.Cut(fields[1], "/")
+	if !ok || owner == "" || repo == "" {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Invalid repository format. Use `owner/repo`."}
+	}
+	num, err := strconv.Atoi(fields[2])
+	if err != nil || num <= 0 {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Invalid PR/issue number."}
+	}
+	var out string
+	switch kind {
+	case "pr", "pull":
+		out, err = dh.GetPRSummary(ctx, owner, repo, num)
+	case "issue":
+		out, err = dh.GetIssueSummary(ctx, owner, repo, num)
+	default:
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/gh <pr|issue> <owner/repo> <number>`"}
+	}
+	if err != nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("GitHub lookup failed: %v", err)}
+	}
+	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: out}
+}
+
 func (r *Router) getDisbox() DisboxClient {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -1046,6 +1100,7 @@ func (r *Router) helpText(role rbac.Role) string {
 		b.WriteString("- `/wol` — Request Wake-on-LAN (with confirmation card) *(admin)*\n")
 		b.WriteString("- `/confirm <id>` / `/cancel <id>` — Resolve pending HITL confirmations *(admin)*\n")
 		b.WriteString("- `/evolution [approve|reject <id>]` — Manage evolution proposals *(admin)*\n")
+		b.WriteString("- `/gh <pr|issue> <owner/repo> <number>` — Fetch GitHub PR/issue summary *(admin)*\n")
 		b.WriteString("- `/fila` / `/historico [n]` / `/dl <magnet>` / `/buscar <query>` — Disbox Fast-Path *(admin)*\n")
 		b.WriteString("- `/utcp [describe <tool> | call <tool> [json]]` — Inspect or run UTCP tools *(admin)*\n")
 	}

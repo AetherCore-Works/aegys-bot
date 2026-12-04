@@ -60,6 +60,12 @@ type Settings struct {
 	DisboxURL      string
 	DisboxAPIToken string
 
+	// Optional DevHub (GitHub webhooks + /gh summary)
+	EnableDevHub        bool
+	DevHubWebhookSecret string
+	DevHubNotifyTargets []string
+	DevHubGitHubToken   string
+
 	// Optional Generic UTCP Runtime
 	EnableUTCP     bool
 	UTCPManualsDir string
@@ -121,6 +127,11 @@ func Load(dotenvPath string) Settings {
 
 		DisboxURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("DISBOX_URL")), "/"),
 		DisboxAPIToken: strings.TrimSpace(os.Getenv("DISBOX_API_TOKEN")),
+
+		EnableDevHub:        boolEnv("ENABLE_DEVHUB", false),
+		DevHubWebhookSecret: strings.TrimSpace(os.Getenv("DEVHUB_GITHUB_WEBHOOK_SECRET")),
+		DevHubNotifyTargets: splitCSV(os.Getenv("DEVHUB_NOTIFY_TARGETS")),
+		DevHubGitHubToken:   strings.TrimSpace(os.Getenv("DEVHUB_GITHUB_TOKEN")),
 
 		EnableUTCP:     boolEnv("ENABLE_UTCP", false),
 		UTCPManualsDir: envOr("UTCP_MANUALS_DIR", "./config"),

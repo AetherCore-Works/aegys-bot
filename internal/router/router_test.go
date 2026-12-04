@@ -325,6 +325,33 @@ func TestRouterInteractiveTasksNewTaskAndHITL(t *testing.T) {
 	}
 }
 
+type fakeDevHubClient struct{}
+
+func (f *fakeDevHubClient) GetPRSummary(_ context.Context, owner, repo string, number int) (string, error) {
+	return "PR summary: " + owner + "/" + repo, nil
+}
+
+func (f *fakeDevHubClient) GetIssueSummary(_ context.Context, owner, repo string, number int) (string, error) {
+	return "Issue summary: " + owner + "/" + repo, nil
+}
+
+func TestRouterDevHubCommand(t *testing.T) {
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, backend.NewMock(), nil)
+	r.SetDevHub(&fakeDevHubClient{})
+	ctx := context.Background()
+
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/gh pr org/repo 42", IsDM: true}); res.Path != "denied" {
+		t.Fatalf("expected /gh denied for user, got %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/gh pr org/repo 42", IsDM: true}); !strings.Contains(res.Text, "PR summary: org/repo") {
+		t.Fatalf("unexpected /gh pr response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/gh issue org/repo 7", IsDM: true}); !strings.Contains(res.Text, "Issue summary: org/repo") {
+		t.Fatalf("unexpected /gh issue response: %+v", res)
+	}
+}
+
 type fakeDisboxClient struct{}
 
 func (f *fakeDisboxClient) Queue(context.Context) ([]disbox.QueueItem, error) {

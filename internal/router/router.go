@@ -17,6 +17,7 @@ import (
 
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
+	"github.com/AetherCore-Works/aegys-bot/internal/homeassistant"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
@@ -86,6 +87,22 @@ type Router struct {
 	devhub   DevHubClient
 	disbox   DisboxClient
 	utcp     *utcp.Registry
+	haClient *homeassistant.Client
+	haCat    *homeassistant.Catalog
+}
+
+// SetHomeAssistant attaches an optional Home Assistant client and entity catalog for /casa and /ha.
+func (r *Router) SetHomeAssistant(c *homeassistant.Client, cat *homeassistant.Catalog) {
+	r.mu.Lock()
+	r.haClient = c
+	r.haCat = cat
+	r.mu.Unlock()
+}
+
+func (r *Router) getHomeAssistant() (*homeassistant.Client, *homeassistant.Catalog) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.haClient, r.haCat
 }
 
 // SetDevHub attaches an optional DevHub GitHub client for /gh commands.
@@ -228,6 +245,8 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 			return r.handleDisboxSearch(ctx, role, arg)
 		case "/utcp":
 			return r.handleUTCP(ctx, role, arg)
+		case "/casa", "/ha":
+			return r.handleHomeAssistant(ctx, msg, role, arg)
 		case "/ask":
 			if arg == "" {
 				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
@@ -973,6 +992,54 @@ func (r *Router) handleUTCP(ctx context.Context, role rbac.Role, arg string) Res
 	}
 }
 
+func (r *Router) handleHomeAssistant(ctx context.Context, msg InboundMessage, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/casa")
+	}
+	client, cat := r.getHomeAssistant()
+	if client == nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Home Assistant is not configured (`HOMEASSISTANT_URL`)."}
+	}
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" || strings.EqualFold(trimmed, "list") || strings.EqualFold(trimmed, "listar") {
+		summary := cat.CompactSummary()
+		if summary == "" {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "No Home Assistant entities configured in catalog."}
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "**Home Assistant Entities:**\n" + summary}
+	}
+
+	sender := msg.Platform + ":" + msg.UserID
+	intent, ok := homeassistant.ParseFast(trimmed, sender, cat)
+	path := "fast"
+	if !ok {
+		path = "ai"
+		askFn := func(c context.Context, p string) (string, error) {
+			res, err := r.ai.Ask(c, backend.AskRequest{
+				Platform: msg.Platform,
+				UserID:   msg.UserID,
+				ChatID:   msg.ChatID,
+				Prompt:   p,
+			})
+			if err != nil {
+				return "", err
+			}
+			return res.Reply, nil
+		}
+		var err error
+		intent, err = homeassistant.ParseWithAI(ctx, trimmed, sender, cat, askFn)
+		if err != nil {
+			return Response{Allowed: true, Path: path, Role: role.String(), Text: fmt.Sprintf("Could not understand IoT command: %v", err)}
+		}
+	}
+
+	out, err := homeassistant.ExecuteIntent(ctx, client, cat, intent)
+	if err != nil {
+		return Response{Allowed: true, Path: path, Role: role.String(), Text: fmt.Sprintf("Home Assistant error: %v", err)}
+	}
+	return Response{Allowed: true, Path: path, Role: role.String(), Text: out}
+}
+
 func (r *Router) IsAllowed(platform, userID string, isDM bool) bool {
 	return r.guard.RoleFor(platform, userID, isDM) != rbac.RoleDenied
 }
@@ -1103,6 +1170,7 @@ func (r *Router) helpText(role rbac.Role) string {
 		b.WriteString("- `/gh <pr|issue> <owner/repo> <number>` — Fetch GitHub PR/issue summary *(admin)*\n")
 		b.WriteString("- `/fila` / `/historico [n]` / `/dl <magnet>` / `/buscar <query>` — Disbox Fast-Path *(admin)*\n")
 		b.WriteString("- `/utcp [describe <tool> | call <tool> [json]]` — Inspect or run UTCP tools *(admin)*\n")
+		b.WriteString("- `/casa <action|list>` (`/ha`) — Control Home Assistant devices *(admin)*\n")
 	}
 	b.WriteString("\n**AI-Path:**\n")
 	b.WriteString("- `/ask <prompt>` or any plain text message — Route to `" + r.ai.Name() + "`\n")

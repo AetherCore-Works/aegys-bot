@@ -20,6 +20,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
 	"github.com/AetherCore-Works/aegys-bot/internal/devhub"
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
+	"github.com/AetherCore-Works/aegys-bot/internal/homeassistant"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 	"github.com/AetherCore-Works/aegys-bot/internal/server"
@@ -73,6 +74,14 @@ func main() {
 			rt.SetUTCP(utcpReg)
 			log.Printf("[aegys] UTCP enabled: %d manual(s), %d active tool(s)", len(utcpReg.Manuals()), utcpReg.ActiveToolCount())
 		}
+	}
+	if cfg.HomeAssistantURL != "" {
+		haCat, err := homeassistant.LoadCatalog(cfg.HomeAssistantEntitiesFile)
+		if err != nil {
+			log.Printf("[aegys] warning: homeassistant entities load failed (%s): %v", cfg.HomeAssistantEntitiesFile, err)
+			haCat = &homeassistant.Catalog{}
+		}
+		rt.SetHomeAssistant(homeassistant.NewClient(cfg.HomeAssistantURL, cfg.HomeAssistantToken), haCat)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"maps"
@@ -17,6 +18,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
+	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
 
 // DisboxClient abstracts the optional Disbox REST integration for Fast-Path commands.
@@ -83,6 +85,7 @@ type Router struct {
 	store    *SessionStore
 	devhub   DevHubClient
 	disbox   DisboxClient
+	utcp     *utcp.Registry
 }
 
 // SetDevHub attaches an optional DevHub GitHub client for /gh commands.
@@ -97,6 +100,19 @@ func (r *Router) SetDisbox(c DisboxClient) {
 	r.mu.Lock()
 	r.disbox = c
 	r.mu.Unlock()
+}
+
+// SetUTCP attaches an optional generic UTCP registry for Fast-Path /utcp and AI-Path progressive discovery.
+func (r *Router) SetUTCP(reg *utcp.Registry) {
+	r.mu.Lock()
+	r.utcp = reg
+	r.mu.Unlock()
+}
+
+func (r *Router) getUTCP() *utcp.Registry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.utcp
 }
 
 // New creates a Hybrid Router backed by an RBAC Guard, an AI backend, and optional custom commands.
@@ -210,6 +226,8 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 			return r.handleDisboxAddTorrent(ctx, role, arg)
 		case "/buscar":
 			return r.handleDisboxSearch(ctx, role, arg)
+		case "/utcp":
+			return r.handleUTCP(ctx, role, arg)
 		case "/ask":
 			if arg == "" {
 				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
@@ -545,20 +563,51 @@ func (r *Router) handleCancel(msg InboundMessage, role rbac.Role, arg string) Re
 
 func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Role, prompt string) Response {
 	convID := r.getSession(msg.Platform, msg.ChatID)
-	res, err := r.ai.Ask(ctx, backend.AskRequest{
-		Platform:       msg.Platform,
-		UserID:         msg.UserID,
-		ChatID:         msg.ChatID,
-		ConversationID: convID,
-		Prompt:         prompt,
-	})
-	if err != nil {
-		return Response{Allowed: true, Path: "ai", Role: role.String(), Text: fmt.Sprintf("AI backend error: %v", err)}
+	askOnce := func(c context.Context, p string) (string, error) {
+		res, err := r.ai.Ask(c, backend.AskRequest{
+			Platform:       msg.Platform,
+			UserID:         msg.UserID,
+			ChatID:         msg.ChatID,
+			ConversationID: convID,
+			Prompt:         p,
+		})
+		if err != nil {
+			return "", err
+		}
+		if res.ConversationID != "" {
+			convID = res.ConversationID
+			r.setSession(msg.Platform, msg.ChatID, res.ConversationID)
+		}
+		return res.Reply, nil
 	}
-	if res.ConversationID != "" {
-		r.setSession(msg.Platform, msg.ChatID, res.ConversationID)
+
+	var reply string
+	var outboxFiles []string
+	if reg := r.getUTCP(); reg != nil && reg.ActiveToolCount() > 0 && rbac.CanExecute(role, rbac.RoleAdmin) {
+		var err error
+		reply, err = reg.RunProgressiveLoop(ctx, prompt, askOnce, 4)
+		if err != nil {
+			return Response{Allowed: true, Path: "ai", Role: role.String(), Text: fmt.Sprintf("AI backend error: %v", err)}
+		}
+	} else {
+		res, err := r.ai.Ask(ctx, backend.AskRequest{
+			Platform:       msg.Platform,
+			UserID:         msg.UserID,
+			ChatID:         msg.ChatID,
+			ConversationID: convID,
+			Prompt:         prompt,
+		})
+		if err != nil {
+			return Response{Allowed: true, Path: "ai", Role: role.String(), Text: fmt.Sprintf("AI backend error: %v", err)}
+		}
+		if res.ConversationID != "" {
+			r.setSession(msg.Platform, msg.ChatID, res.ConversationID)
+		}
+		reply = res.Reply
+		outboxFiles = res.OutboxFiles
 	}
-	reply := strings.TrimSpace(res.Reply)
+
+	reply = strings.TrimSpace(reply)
 	if reply == "" {
 		reply = "(empty response from AI backend)"
 	}
@@ -567,7 +616,7 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 		Path:        "ai",
 		Role:        role.String(),
 		Text:        reply,
-		OutboxFiles: res.OutboxFiles,
+		OutboxFiles: outboxFiles,
 	}
 }
 
@@ -864,6 +913,66 @@ func (r *Router) handleDisboxSearch(ctx context.Context, role rbac.Role, arg str
 	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
 }
 
+func (r *Router) handleUTCP(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/utcp")
+	}
+	reg := r.getUTCP()
+	if reg == nil {
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "UTCP runtime is disabled (`ENABLE_UTCP=true`)."}
+	}
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" {
+		manuals := reg.Manuals()
+		if len(manuals) == 0 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "No UTCP manuals found."}
+		}
+		var b strings.Builder
+		b.WriteString(fmt.Sprintf("**UTCP Manuals** (%d active tools):\n", reg.ActiveToolCount()))
+		for _, m := range manuals {
+			state := "unconfigured"
+			if m.Configured {
+				state = "active"
+			}
+			b.WriteString(fmt.Sprintf("- `%s` (%s, %d tools) — %s\n", m.Name, state, m.ToolCount, m.Description))
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+	}
+
+	sub, rest, _ := strings.Cut(trimmed, " ")
+	rest = strings.TrimSpace(rest)
+	switch strings.ToLower(sub) {
+	case "describe":
+		if rest == "" {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/utcp describe <tool_name>`"}
+		}
+		schema, err := reg.DescribeTool(rest)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("UTCP describe error: %v", err)}
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "```json\n" + schema + "\n```"}
+	case "call":
+		if rest == "" {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/utcp call <tool_name> [json_args]`"}
+		}
+		toolName, rawArgs, _ := strings.Cut(rest, " ")
+		rawArgs = strings.TrimSpace(rawArgs)
+		var args map[string]any
+		if rawArgs != "" {
+			if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Invalid JSON args: %v", err)}
+			}
+		}
+		out, err := reg.Call(ctx, toolName, args)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("UTCP call error: %v", err)}
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: out}
+	default:
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/utcp` | `/utcp describe <tool>` | `/utcp call <tool> [json_args]`"}
+	}
+}
+
 func (r *Router) IsAllowed(platform, userID string, isDM bool) bool {
 	return r.guard.RoleFor(platform, userID, isDM) != rbac.RoleDenied
 }
@@ -993,6 +1102,7 @@ func (r *Router) helpText(role rbac.Role) string {
 		b.WriteString("- `/evolution [approve|reject <id>]` — Manage evolution proposals *(admin)*\n")
 		b.WriteString("- `/gh <pr|issue> <owner/repo> <number>` — Fetch GitHub PR/issue summary *(admin)*\n")
 		b.WriteString("- `/fila` / `/historico [n]` / `/dl <magnet>` / `/buscar <query>` — Disbox Fast-Path *(admin)*\n")
+		b.WriteString("- `/utcp [describe <tool> | call <tool> [json]]` — Inspect or run UTCP tools *(admin)*\n")
 	}
 	b.WriteString("\n**AI-Path:**\n")
 	b.WriteString("- `/ask <prompt>` or any plain text message — Route to `" + r.ai.Name() + "`\n")

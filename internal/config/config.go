@@ -65,6 +65,10 @@ type Settings struct {
 	DevHubWebhookSecret string
 	DevHubNotifyTargets []string
 	DevHubGitHubToken   string
+
+	// Optional Generic UTCP Runtime
+	EnableUTCP     bool
+	UTCPManualsDir string
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -128,6 +132,9 @@ func Load(dotenvPath string) Settings {
 		DevHubWebhookSecret: strings.TrimSpace(os.Getenv("DEVHUB_GITHUB_WEBHOOK_SECRET")),
 		DevHubNotifyTargets: splitCSV(os.Getenv("DEVHUB_NOTIFY_TARGETS")),
 		DevHubGitHubToken:   strings.TrimSpace(os.Getenv("DEVHUB_GITHUB_TOKEN")),
+
+		EnableUTCP:     boolEnv("ENABLE_UTCP", false),
+		UTCPManualsDir: envOr("UTCP_MANUALS_DIR", "./config"),
 	}
 }
 

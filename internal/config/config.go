@@ -59,6 +59,10 @@ type Settings struct {
 	// Optional Disbox integration
 	DisboxURL      string
 	DisboxAPIToken string
+
+	// Optional Generic UTCP Runtime
+	EnableUTCP     bool
+	UTCPManualsDir string
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -117,6 +121,9 @@ func Load(dotenvPath string) Settings {
 
 		DisboxURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("DISBOX_URL")), "/"),
 		DisboxAPIToken: strings.TrimSpace(os.Getenv("DISBOX_API_TOKEN")),
+
+		EnableUTCP:     boolEnv("ENABLE_UTCP", false),
+		UTCPManualsDir: envOr("UTCP_MANUALS_DIR", "./config"),
 	}
 }
 

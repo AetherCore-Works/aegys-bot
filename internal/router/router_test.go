@@ -2,6 +2,9 @@ package router
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,6 +12,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
+	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
 
 func TestHybridRouterRBACAndPaths(t *testing.T) {
@@ -356,5 +360,52 @@ func TestRouterDisboxFastPath(t *testing.T) {
 	}
 	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/buscar Matrix", IsDM: true}); !strings.Contains(res.Text, "Matrix") {
 		t.Fatalf("unexpected /buscar response: %+v", res)
+	}
+}
+
+func TestRouterUTCPFastPath(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ping" {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "utcp-demo.json"), []byte(`{
+		"utcp_version": "0.1.0",
+		"name": "demo",
+		"description": "Demo manual",
+		"base_url": "`+srv.URL+`",
+		"tools": [
+			{"name": "demo.ping", "description": "Ping demo endpoint", "method": "GET", "path": "/ping"}
+		]
+	}`), 0o600); err != nil {
+		t.Fatalf("write manual: %v", err)
+	}
+
+	reg, err := utcp.LoadDir(dir)
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, backend.NewMock(), nil)
+	r.SetUTCP(reg)
+	ctx := context.Background()
+
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/utcp", IsDM: true}); res.Path != "denied" {
+		t.Fatalf("expected /utcp denied for user, got %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/utcp", IsDM: true}); !strings.Contains(res.Text, "demo") || !strings.Contains(res.Text, "active") {
+		t.Fatalf("unexpected /utcp list response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/utcp describe demo.ping", IsDM: true}); !strings.Contains(res.Text, "/ping") {
+		t.Fatalf("unexpected /utcp describe response: %+v", res)
+	}
+	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/utcp call demo.ping", IsDM: true}); !strings.Contains(res.Text, `"ok":true`) {
+		t.Fatalf("unexpected /utcp call response: %+v", res)
 	}
 }

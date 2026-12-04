@@ -1,0 +1,58 @@
+{
+  "manual_version": "1.0.0",
+  "utcp_version": "0.1.0",
+  "name": "plane",
+  "description": "Direct Plane REST API v1 endpoints for listing projects, states, and managing issues.",
+  "base_url": "${PLANE_URL}",
+  "auth": {
+    "type": "header",
+    "header": "x-api-key",
+    "token": "${PLANE_API_KEY}"
+  },
+  "headers": {
+    "Accept": "application/json"
+  },
+  "tools": [
+    {
+      "name": "plane.list_projects",
+      "description": "List all projects in the configured Plane workspace.",
+      "method": "GET",
+      "path": "/api/v1/workspaces/${PLANE_WORKSPACE_SLUG}/projects/"
+    },
+    {
+      "name": "plane.list_states",
+      "description": "List workflow states (UUIDs and groups) for a Plane project.",
+      "method": "GET",
+      "path": "/api/v1/workspaces/${PLANE_WORKSPACE_SLUG}/projects/{project_id}/states/"
+    },
+    {
+      "name": "plane.list_issues",
+      "description": "List issues in a Plane project.",
+      "method": "GET",
+      "path": "/api/v1/workspaces/${PLANE_WORKSPACE_SLUG}/projects/{project_id}/issues/"
+    },
+    {
+      "name": "plane.create_issue",
+      "description": "Create a new issue in a Plane project.",
+      "method": "POST",
+      "path": "/api/v1/workspaces/${PLANE_WORKSPACE_SLUG}/projects/{project_id}/issues/",
+      "body_schema": {
+        "name": "string (required)",
+        "description_html": "string (optional HTML)",
+        "priority": "none|low|medium|high|urgent",
+        "state": "string (state UUID, optional)"
+      }
+    },
+    {
+      "name": "plane.update_issue",
+      "description": "Update an existing Plane issue (state, priority, or name).",
+      "method": "PATCH",
+      "path": "/api/v1/workspaces/${PLANE_WORKSPACE_SLUG}/projects/{project_id}/issues/{issue_id}/",
+      "body_schema": {
+        "state": "string (state UUID)",
+        "priority": "none|low|medium|high|urgent",
+        "name": "string"
+      }
+    }
+  ]
+}

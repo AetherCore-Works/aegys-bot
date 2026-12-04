@@ -22,6 +22,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 	"github.com/AetherCore-Works/aegys-bot/internal/server"
+	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
 
 func main() {
@@ -59,6 +60,15 @@ func main() {
 	}
 	if cfg.DisboxURL != "" {
 		rt.SetDisbox(disbox.NewClient(cfg.DisboxURL, cfg.DisboxAPIToken))
+	}
+	if cfg.EnableUTCP {
+		utcpReg, err := utcp.LoadDir(cfg.UTCPManualsDir)
+		if err != nil {
+			log.Printf("[aegys] warning: UTCP init failed (%s): %v", cfg.UTCPManualsDir, err)
+		} else {
+			rt.SetUTCP(utcpReg)
+			log.Printf("[aegys] UTCP enabled: %d manual(s), %d active tool(s)", len(utcpReg.Manuals()), utcpReg.ActiveToolCount())
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

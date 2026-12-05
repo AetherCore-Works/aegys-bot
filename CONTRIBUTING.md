@@ -4,7 +4,7 @@ Thanks for contributing to **Aegys Bot**! This project is designed to stay clean
 
 ## Development Setup
 
-Requirements: **Go 1.24+**.
+Requirements: **Go 1.26+**.
 
 ```bash
 git clone https://github.com/AetherCore-Works/aegys-bot.git

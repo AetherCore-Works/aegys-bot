@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +31,31 @@ type Adapter struct {
 	GatewayURL string
 	Router     *router.Router
 	Client     *http.Client
+	OnObserve  func(ctx context.Context, channelID, author, msgID, text string)
+
+	botMu     sync.RWMutex
+	botUserID string
+}
+
+func (a *Adapter) setBotUserID(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	a.botMu.Lock()
+	a.botUserID = id
+	a.botMu.Unlock()
+}
+
+// BotUserID returns the bot's Discord user ID (from Gateway READY or AppID fallback).
+func (a *Adapter) BotUserID() string {
+	a.botMu.RLock()
+	id := a.botUserID
+	a.botMu.RUnlock()
+	if id != "" {
+		return id
+	}
+	return strings.TrimSpace(a.AppID)
 }
 
 func NewAdapter(token, appID, devGuildID string, r *router.Router) *Adapter {
@@ -80,7 +106,11 @@ func (a *Adapter) openDM(ctx context.Context, recipient string) (string, error) 
 }
 
 // Send opens (or reuses) a Discord DM channel with recipient (user ID) and delivers formatted chunks.
+// If recipient has the prefix "channel:<channelID>", messages are delivered directly to that channel.
 func (a *Adapter) Send(ctx context.Context, recipient, text string) error {
+	if chID, ok := strings.CutPrefix(strings.TrimSpace(recipient), "channel:"); ok && chID != "" {
+		return a.SendChannelMessage(ctx, chID, text)
+	}
 	chID, err := a.openDM(ctx, recipient)
 	if err != nil {
 		return err
@@ -102,12 +132,186 @@ func (a *Adapter) SendWithButtons(ctx context.Context, recipient, text string, b
 }
 
 // SendFile opens (or reuses) a Discord DM channel with recipient (user ID) and uploads a file attachment.
+// If recipient has the prefix "channel:<channelID>", the attachment is delivered directly to that channel.
 func (a *Adapter) SendFile(ctx context.Context, recipient string, file channels.FileAttachment) error {
+	if chID, ok := strings.CutPrefix(strings.TrimSpace(recipient), "channel:"); ok && chID != "" {
+		return a.SendChannelFile(ctx, chID, file)
+	}
 	chID, err := a.openDM(ctx, recipient)
 	if err != nil {
 		return err
 	}
 	return a.SendChannelFile(ctx, chID, file)
+}
+
+// GuildInfo describes a Discord server the bot is currently a member of.
+type GuildInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ChannelInfo describes a channel inside a Discord server.
+type ChannelInfo struct {
+	ID      string `json:"id"`
+	GuildID string `json:"guild_id"`
+	Name    string `json:"name"`
+	Type    int    `json:"type"`
+}
+
+// ChannelMessage is a normalized message read from a Discord channel history.
+type ChannelMessage struct {
+	ID        string
+	ChannelID string
+	Author    string
+	Text      string
+	Timestamp time.Time
+}
+
+type discordEmbed struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	URL         string `json:"url"`
+	Fields      []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"fields"`
+}
+
+func extractDiscordMessageText(content string, embeds []discordEmbed) string {
+	var parts []string
+	if t := strings.TrimSpace(content); t != "" {
+		parts = append(parts, t)
+	}
+	for _, emb := range embeds {
+		if t := strings.TrimSpace(emb.Title); t != "" {
+			parts = append(parts, t)
+		}
+		if d := strings.TrimSpace(emb.Description); d != "" {
+			parts = append(parts, d)
+		}
+		for _, f := range emb.Fields {
+			name := strings.TrimSpace(f.Name)
+			val := strings.TrimSpace(f.Value)
+			switch {
+			case name != "" && val != "":
+				parts = append(parts, name+": "+val)
+			case val != "":
+				parts = append(parts, val)
+			case name != "":
+				parts = append(parts, name)
+			}
+		}
+		if u := strings.TrimSpace(emb.URL); u != "" {
+			parts = append(parts, u)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (a *Adapter) getJSON(ctx context.Context, path string, out any) error {
+	if a.Token == "" {
+		return fmt.Errorf("DISCORD_BOT_TOKEN not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.APIBase+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bot "+a.Token)
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("discord GET %s failed (%d): %s", path, resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// ListGuilds returns all Discord servers (guilds) that the bot is currently a member of.
+func (a *Adapter) ListGuilds(ctx context.Context) ([]GuildInfo, error) {
+	var guilds []GuildInfo
+	if err := a.getJSON(ctx, "/users/@me/guilds", &guilds); err != nil {
+		return nil, err
+	}
+	return guilds, nil
+}
+
+// ListGuildChannels returns channels for a given Discord guild.
+func (a *Adapter) ListGuildChannels(ctx context.Context, guildID string) ([]ChannelInfo, error) {
+	guildID = strings.TrimSpace(guildID)
+	if guildID == "" {
+		return nil, fmt.Errorf("guild ID is required")
+	}
+	var chans []ChannelInfo
+	if err := a.getJSON(ctx, "/guilds/"+guildID+"/channels", &chans); err != nil {
+		return nil, err
+	}
+	for i := range chans {
+		if chans[i].GuildID == "" {
+			chans[i].GuildID = guildID
+		}
+	}
+	return chans, nil
+}
+
+// FetchChannelMessages fetches recent messages (text + embeds) from a Discord channel.
+func (a *Adapter) FetchChannelMessages(ctx context.Context, channelID string, limit int) ([]ChannelMessage, error) {
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return nil, fmt.Errorf("channel ID is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	var rawMsgs []struct {
+		ID        string         `json:"id"`
+		ChannelID string         `json:"channel_id"`
+		Content   string         `json:"content"`
+		Timestamp string         `json:"timestamp"`
+		Embeds    []discordEmbed `json:"embeds"`
+		Author    struct {
+			ID       string `json:"id"`
+			Username string `json:"username"`
+			Bot      bool   `json:"bot"`
+		} `json:"author"`
+	}
+	path := fmt.Sprintf("/channels/%s/messages?limit=%d", channelID, limit)
+	if err := a.getJSON(ctx, path, &rawMsgs); err != nil {
+		return nil, err
+	}
+	botID := a.BotUserID()
+	out := make([]ChannelMessage, 0, len(rawMsgs))
+	for _, m := range rawMsgs {
+		if botID != "" && m.Author.ID == botID {
+			continue
+		}
+		txt := extractDiscordMessageText(m.Content, m.Embeds)
+		if txt == "" {
+			continue
+		}
+		author := m.Author.Username
+		if author == "" {
+			author = m.Author.ID
+		}
+		var ts time.Time
+		if m.Timestamp != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, m.Timestamp); err == nil {
+				ts = parsed
+			} else if parsed, err := time.Parse(time.RFC3339, m.Timestamp); err == nil {
+				ts = parsed
+			}
+		}
+		out = append(out, ChannelMessage{
+			ID:        m.ID,
+			ChannelID: channelID,
+			Author:    author,
+			Text:      txt,
+			Timestamp: ts,
+		})
+	}
+	return out, nil
 }
 
 // SendChannelFile uploads a binary attachment via multipart/form-data to a Discord channel ID.
@@ -170,15 +374,26 @@ func (a *Adapter) SendChannelFile(ctx context.Context, channelID string, file ch
 
 // SendChannelMessage posts formatted text chunks to a Discord channel ID.
 func (a *Adapter) SendChannelMessage(ctx context.Context, channelID, text string) error {
-	return a.SendChannelMessageWithButtons(ctx, channelID, text, nil)
+	return a.SendChannelReplyWithButtons(ctx, channelID, "", text, nil)
 }
 
 // SendChannelMessageWithButtons posts formatted text chunks to a Discord channel ID with optional button components.
 func (a *Adapter) SendChannelMessageWithButtons(ctx context.Context, channelID, text string, buttons []router.ActionButton) error {
+	return a.SendChannelReplyWithButtons(ctx, channelID, "", text, buttons)
+}
+
+// SendChannelReplyWithButtons posts formatted text chunks with optional message reply reference and button components.
+func (a *Adapter) SendChannelReplyWithButtons(ctx context.Context, channelID, replyToMsgID, text string, buttons []router.ActionButton) error {
 	chunks := format.SplitChunks(text, 1900)
 	components := buildComponents(buttons)
 	for i, chunk := range chunks {
 		payload := map[string]any{"content": chunk}
+		if i == 0 && strings.TrimSpace(replyToMsgID) != "" {
+			payload["message_reference"] = map[string]any{
+				"message_id":         replyToMsgID,
+				"fail_if_not_exists": false,
+			}
+		}
 		if i == len(chunks)-1 && len(components) > 0 {
 			payload["components"] = components
 		}
@@ -311,6 +526,115 @@ func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 				"description": "Optional: report | stats | consolidate | approve <id> | reject <id>",
 				"required":    false,
 			}},
+		},
+		{
+			"name":        "sentinel",
+			"description": "Manage scheduled Sentinel monitors and Morning Briefing (admin)",
+			"options": []map[string]any{{
+				"type":        3,
+				"name":        "action",
+				"description": "list | status | run <job-id> | briefing [now]",
+				"required":    false,
+			}},
+		},
+		{
+			"name":        "watch",
+			"description": "Watchlist de produtos, vagas (stack/topicos) e radar de grupos (admin)",
+			"options": []map[string]any{
+				{
+					"type":        1,
+					"name":        "list",
+					"description": "Listar produtos, radares de vagas e grupos/canais vigiados",
+				},
+				{
+					"type":        1,
+					"name":        "groups",
+					"description": "Listar grupos do WhatsApp conectados na Evolution API",
+				},
+				{
+					"type":        1,
+					"name":        "servers",
+					"description": "Listar servidores e canais do Discord onde o bot esta conectado",
+				},
+				{
+					"type":        1,
+					"name":        "price",
+					"description": "Cadastrar alerta de produto e preco maximo",
+					"options": []map[string]any{
+						{"type": 3, "name": "produto", "description": "Nome do produto (ex: RTX 4070 Super)", "required": true},
+						{"type": 10, "name": "preco_max", "description": "Preco maximo desejado (ex: 3800)", "required": true},
+						{"type": 3, "name": "excluir", "description": "Palavras a ignorar separadas por virgula (ex: usado,capinha)", "required": false},
+					},
+				},
+				{
+					"type":        1,
+					"name":        "job",
+					"description": "Cadastrar radar de vagas por stack e topicos",
+					"options": []map[string]any{
+						{"type": 3, "name": "nome", "description": "Nome do radar (ex: Backend Go)", "required": true},
+						{"type": 3, "name": "stack", "description": "Tecnologias separadas por virgula (ex: go,docker,node)", "required": true},
+						{"type": 3, "name": "topicos", "description": "Topicos extras (ex: pleno,senior,pj,clt)", "required": false},
+						{"type": 5, "name": "remoto", "description": "Filtrar apenas vagas remotas", "required": false},
+						{"type": 3, "name": "excluir", "description": "Palavras a ignorar (ex: estagio,php)", "required": false},
+					},
+				},
+				{
+					"type":        1,
+					"name":        "source_add",
+					"description": "Adicionar grupo ou canal para vigiar silenciosamente",
+					"options": []map[string]any{
+						{
+							"type":        3,
+							"name":        "plataforma",
+							"description": "Plataforma do grupo/canal",
+							"required":    true,
+							"choices": []map[string]any{
+								{"name": "WhatsApp (Grupo Evolution)", "value": "whatsapp"},
+								{"name": "Telegram Canal Publico (@canal)", "value": "telegram-public"},
+								{"name": "Discord (Canal do Servidor)", "value": "discord"},
+								{"name": "Telegram (Grupo com Bot)", "value": "telegram"},
+							},
+						},
+						{"type": 3, "name": "id_ou_canal", "description": "JID do grupo, ID do canal ou @canal", "required": true},
+						{"type": 3, "name": "nome", "description": "Nome amigavel do grupo/canal", "required": false},
+						{
+							"type":        3,
+							"name":        "foco",
+							"description": "Tipo de conteudo a vigiar neste grupo",
+							"required":    false,
+							"choices": []map[string]any{
+								{"name": "Ambos (Vagas + Produtos)", "value": "all"},
+								{"name": "Somente Vagas", "value": "job"},
+								{"name": "Somente Produtos / Precos", "value": "price"},
+							},
+						},
+					},
+				},
+				{
+					"type":        1,
+					"name":        "source_del",
+					"description": "Remover grupo ou canal vigiado",
+					"options": []map[string]any{
+						{"type": 3, "name": "id", "description": "ID da fonte (veja em /watch list)", "required": true},
+					},
+				},
+				{
+					"type":        1,
+					"name":        "scan",
+					"description": "Varrer mensagens recentes dos grupos WhatsApp e canais Telegram",
+					"options": []map[string]any{
+						{"type": 5, "name": "notificar", "description": "Tambem disparar alerta no WhatsApp/Discord privados", "required": false},
+					},
+				},
+				{
+					"type":        1,
+					"name":        "del",
+					"description": "Remover alerta de produto ou vaga",
+					"options": []map[string]any{
+						{"type": 3, "name": "id", "description": "ID da regra (veja em /watch list)", "required": true},
+					},
+				},
+			},
 		},
 		{
 			"name":        "ask",
@@ -456,6 +780,15 @@ func (a *Adapter) runGatewaySession(ctx context.Context) error {
 			continue
 		}
 		switch p.T {
+		case "READY":
+			var ready struct {
+				User struct {
+					ID string `json:"id"`
+				} `json:"user"`
+			}
+			if err := json.Unmarshal(p.D, &ready); err == nil && ready.User.ID != "" {
+				a.setBotUserID(ready.User.ID)
+			}
 		case "MESSAGE_CREATE":
 			go a.handleMessageCreate(ctx, p.D)
 		case "INTERACTION_CREATE":
@@ -523,28 +856,83 @@ func (a *Adapter) deliverOutboxFiles(ctx context.Context, channelID string, file
 
 func (a *Adapter) handleMessageCreate(ctx context.Context, raw json.RawMessage) {
 	var ev struct {
+		ID        string `json:"id"`
 		ChannelID string `json:"channel_id"`
 		GuildID   string `json:"guild_id"`
+		WebhookID string `json:"webhook_id"`
 		Content   string `json:"content"`
-		Author    struct {
-			ID  string `json:"id"`
-			Bot bool   `json:"bot"`
+		Mentions  []struct {
+			ID string `json:"id"`
+		} `json:"mentions"`
+		ReferencedMessage *struct {
+			Author struct {
+				ID string `json:"id"`
+			} `json:"author"`
+		} `json:"referenced_message"`
+		Embeds []discordEmbed `json:"embeds"`
+		Author struct {
+			ID       string `json:"id"`
+			Username string `json:"username"`
+			Bot      bool   `json:"bot"`
 		} `json:"author"`
 	}
-	if err := json.Unmarshal(raw, &ev); err != nil || ev.Author.Bot || strings.TrimSpace(ev.Content) == "" {
+	if err := json.Unmarshal(raw, &ev); err != nil {
 		return
 	}
-	isDM := ev.GuildID == ""
-	var stopTyping func()
-	if a.Router.IsAllowed("discord", ev.Author.ID, isDM) {
-		stopTyping = a.startTypingLoop(ctx, ev.ChannelID)
+	botID := a.BotUserID()
+	// Passive silent observation for watched guild channels (including Followed announcement webhooks, promo bots & embed fields).
+	// Only Aegys's own messages are skipped so it never self-triggers.
+	if a.OnObserve != nil && ev.GuildID != "" && (botID == "" || ev.Author.ID != botID) {
+		if obsText := extractDiscordMessageText(ev.Content, ev.Embeds); obsText != "" {
+			author := ev.Author.Username
+			if author == "" {
+				author = ev.Author.ID
+			}
+			a.OnObserve(ctx, ev.ChannelID, author, ev.ID, obsText)
+		}
 	}
+
+	if ev.Author.Bot || strings.TrimSpace(ev.Content) == "" {
+		return
+	}
+
+	isDM := ev.GuildID == ""
+	mentioned := false
+	content := strings.TrimSpace(ev.Content)
+	if botID != "" {
+		if strings.Contains(content, "<@"+botID+">") || strings.Contains(content, "<@!"+botID+">") {
+			mentioned = true
+		}
+		for _, m := range ev.Mentions {
+			if m.ID == botID {
+				mentioned = true
+				break
+			}
+		}
+		if ev.ReferencedMessage != nil && ev.ReferencedMessage.Author.ID == botID {
+			mentioned = true
+		}
+		if mentioned {
+			content = stripDiscordMention(content, botID)
+		}
+	}
+
+	// In guild channels, only respond as a chatbot when explicitly @mentioned/replied to or given a /command.
+	if !isDM && !mentioned && !strings.HasPrefix(content, "/") {
+		return
+	}
+	if !a.Router.IsAllowedMessage("discord", ev.Author.ID, isDM, mentioned) {
+		return
+	}
+	stopTyping := a.startTypingLoop(ctx, ev.ChannelID)
 	res := a.Router.Handle(ctx, router.InboundMessage{
-		Platform: "discord",
-		UserID:   ev.Author.ID,
-		ChatID:   ev.ChannelID,
-		Text:     ev.Content,
-		IsDM:     isDM,
+		Platform:  "discord",
+		UserID:    ev.Author.ID,
+		ChatID:    ev.ChannelID,
+		GuildID:   ev.GuildID,
+		Text:      content,
+		IsDM:      isDM,
+		Mentioned: mentioned,
 	})
 	if stopTyping != nil {
 		stopTyping()
@@ -552,11 +940,110 @@ func (a *Adapter) handleMessageCreate(ctx context.Context, raw json.RawMessage) 
 	if !res.Allowed {
 		return
 	}
-	if err := a.SendChannelMessageWithButtons(ctx, ev.ChannelID, res.Text, res.Buttons); err != nil {
+	replyRef := ""
+	if !isDM {
+		replyRef = ev.ID
+	}
+	if err := a.SendChannelReplyWithButtons(ctx, ev.ChannelID, replyRef, res.Text, res.Buttons); err != nil {
 		log.Printf("[discord] reply error: %v", err)
 		return
 	}
 	a.deliverOutboxFiles(ctx, ev.ChannelID, res.OutboxFiles)
+}
+
+func stripDiscordMention(text, botID string) string {
+	s := strings.ReplaceAll(text, "<@!"+botID+">", "")
+	s = strings.ReplaceAll(s, "<@"+botID+">", "")
+	return strings.TrimSpace(s)
+}
+
+type interactionOption struct {
+	Name    string              `json:"name"`
+	Type    int                 `json:"type"`
+	Value   any                 `json:"value"`
+	Options []interactionOption `json:"options"`
+}
+
+func formatInteractionCommand(name string, options []interactionOption) string {
+	cmd := "/" + name
+	if len(options) == 0 {
+		return cmd
+	}
+	// Handle typed subcommands (type == 1), e.g. /watch price, /watch job, /watch source_add
+	if options[0].Type == 1 {
+		sub := options[0].Name
+		vals := make(map[string]any, len(options[0].Options))
+		for _, o := range options[0].Options {
+			vals[o.Name] = o.Value
+		}
+		strVal := func(k string) string {
+			if v, ok := vals[k]; ok && v != nil {
+				return strings.TrimSpace(fmt.Sprint(v))
+			}
+			return ""
+		}
+		boolVal := func(k string) bool {
+			if b, ok := vals[k].(bool); ok {
+				return b
+			}
+			return false
+		}
+		quote := func(s string) string {
+			return `"` + strings.ReplaceAll(s, `"`, `'`) + `"`
+		}
+
+		if name == "watch" {
+			switch sub {
+			case "price":
+				parts := []string{"/watch", "price", quote(strVal("produto")), strVal("preco_max")}
+				if ex := strVal("excluir"); ex != "" {
+					parts = append(parts, "exclude:"+ex)
+				}
+				return strings.Join(parts, " ")
+			case "job":
+				parts := []string{"/watch", "job", quote(strVal("nome")), strVal("stack")}
+				if tp := strVal("topicos"); tp != "" {
+					parts = append(parts, "topics:"+tp)
+				}
+				if ex := strVal("excluir"); ex != "" {
+					parts = append(parts, "exclude:"+ex)
+				}
+				if boolVal("remoto") {
+					parts = append(parts, "remote")
+				}
+				return strings.Join(parts, " ")
+			case "source_add":
+				parts := []string{"/watch", "source", "add", strVal("plataforma"), strVal("id_ou_canal")}
+				if nm := strVal("nome"); nm != "" {
+					parts = append(parts, quote(nm))
+				}
+				if fc := strVal("foco"); fc != "" {
+					parts = append(parts, "focus:"+fc)
+				}
+				return strings.Join(parts, " ")
+			case "source_del":
+				return "/watch source del " + strVal("id")
+			case "scan":
+				if boolVal("notificar") {
+					return "/watch scan notify"
+				}
+				return "/watch scan"
+			case "del":
+				return "/watch del " + strVal("id")
+			default:
+				return "/watch " + sub
+			}
+		}
+
+		parts := []string{cmd, sub}
+		for _, o := range options[0].Options {
+			if o.Value != nil {
+				parts = append(parts, fmt.Sprint(o.Value))
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+	return cmd + " " + fmt.Sprint(options[0].Value)
 }
 
 func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessage) {
@@ -578,12 +1065,9 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 			ID string `json:"id"`
 		} `json:"user"`
 		Data struct {
-			Name     string `json:"name"`
-			CustomID string `json:"custom_id"`
-			Options  []struct {
-				Name  string `json:"name"`
-				Value any    `json:"value"`
-			} `json:"options"`
+			Name     string              `json:"name"`
+			CustomID string              `json:"custom_id"`
+			Options  []interactionOption `json:"options"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &ev); err != nil {
@@ -593,10 +1077,7 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 	if ev.Type == 3 {
 		cmd = strings.TrimSpace(ev.Data.CustomID)
 	} else if ev.Data.Name != "" {
-		cmd = "/" + ev.Data.Name
-		if len(ev.Data.Options) > 0 {
-			cmd += " " + fmt.Sprint(ev.Data.Options[0].Value)
-		}
+		cmd = formatInteractionCommand(ev.Data.Name, ev.Data.Options)
 	}
 	if cmd == "" {
 		return
@@ -611,7 +1092,7 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 	callbackURL := fmt.Sprintf("%s/interactions/%s/%s/callback", a.APIBase, ev.ID, ev.Token)
 
 	// Reject unauthorized interactions immediately with an ephemeral response (within Discord's 3s window).
-	if !a.Router.IsAllowed("discord", userID, isDM) {
+	if !a.Router.IsAllowedMessage("discord", userID, isDM, true) {
 		_ = a.postJSON(ctx, http.MethodPost, callbackURL, map[string]any{
 			"type": 4,
 			"data": map[string]any{
@@ -629,11 +1110,13 @@ func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessa
 	}
 
 	res := a.Router.Handle(ctx, router.InboundMessage{
-		Platform: "discord",
-		UserID:   userID,
-		ChatID:   ev.Channel.ID,
-		Text:     cmd,
-		IsDM:     isDM,
+		Platform:  "discord",
+		UserID:    userID,
+		ChatID:    ev.Channel.ID,
+		GuildID:   ev.GuildID,
+		Text:      cmd,
+		IsDM:      isDM,
+		Mentioned: true,
 	})
 
 	reply := strings.TrimSpace(res.Text)

@@ -20,6 +20,7 @@ coverage.txt
 # Runtime data & local overrides
 /data/
 config/commands.local.json
+config/sentinel.local.json
 *.db
 *.sqlite
 *.log

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AetherCore-Works/aegys-bot/internal/channels"
@@ -18,19 +19,39 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
 
-// Update models the Telegram Bot API update payload (messages + inline keyboard callbacks).
+// Update models the Telegram Bot API update payload (messages, channel posts, and inline keyboard callbacks).
 type Update struct {
 	UpdateID int64 `json:"update_id"`
 	Message  *struct {
-		Chat struct {
-			ID   int64  `json:"id"`
-			Type string `json:"type"`
+		MessageID int64 `json:"message_id"`
+		Chat      struct {
+			ID    int64  `json:"id"`
+			Type  string `json:"type"`
+			Title string `json:"title"`
 		} `json:"chat"`
 		From struct {
-			ID int64 `json:"id"`
+			ID       int64  `json:"id"`
+			Username string `json:"username"`
 		} `json:"from"`
-		Text string `json:"text"`
+		ReplyToMessage *struct {
+			From struct {
+				ID       int64  `json:"id"`
+				Username string `json:"username"`
+			} `json:"from"`
+		} `json:"reply_to_message"`
+		Text    string `json:"text"`
+		Caption string `json:"caption"`
 	} `json:"message"`
+	ChannelPost *struct {
+		MessageID int64 `json:"message_id"`
+		Chat      struct {
+			ID    int64  `json:"id"`
+			Type  string `json:"type"`
+			Title string `json:"title"`
+		} `json:"chat"`
+		Text    string `json:"text"`
+		Caption string `json:"caption"`
+	} `json:"channel_post"`
 	CallbackQuery *struct {
 		ID   string `json:"id"`
 		From struct {
@@ -48,10 +69,56 @@ type Update struct {
 
 // Adapter connects Aegys to the Telegram Bot API via long-polling or webhooks.
 type Adapter struct {
-	Token   string
-	BaseURL string
-	Router  *router.Router
-	Client  *http.Client
+	Token     string
+	BaseURL   string
+	Router    *router.Router
+	Client    *http.Client
+	OnObserve func(ctx context.Context, chatID, sourceName, author, msgID, text string)
+
+	botMu       sync.RWMutex
+	botID       int64
+	botUsername string
+}
+
+// SetBotIdentity allows setting or caching the bot's Telegram ID and @username for @mention chatbot mode.
+func (a *Adapter) SetBotIdentity(id int64, username string) {
+	a.botMu.Lock()
+	a.botID = id
+	a.botUsername = strings.TrimPrefix(strings.TrimSpace(username), "@")
+	a.botMu.Unlock()
+}
+
+func (a *Adapter) botIdentity() (int64, string) {
+	a.botMu.RLock()
+	defer a.botMu.RUnlock()
+	return a.botID, a.botUsername
+}
+
+// LoadBotIdentity fetches the bot's ID and username from Telegram's getMe endpoint.
+func (a *Adapter) LoadBotIdentity(ctx context.Context) {
+	if a.Token == "" {
+		return
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/getMe", strings.TrimRight(a.BaseURL, "/"), a.Token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return
+	}
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	var body struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			ID       int64  `json:"id"`
+			Username string `json:"username"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err == nil && body.OK {
+		a.SetBotIdentity(body.Result.ID, body.Result.Username)
+	}
 }
 
 func NewAdapter(token string, r *router.Router) *Adapter {
@@ -67,7 +134,7 @@ func (a *Adapter) Platform() string { return "telegram" }
 
 // Send delivers a formatted outbound notification to a Telegram chat ID.
 func (a *Adapter) Send(ctx context.Context, recipient, text string) error {
-	return a.sendWithButtons(ctx, recipient, text, nil)
+	return a.sendWithButtons(ctx, recipient, 0, text, nil)
 }
 
 // SendFile uploads an image (sendPhoto) or document (sendDocument) to a Telegram chat ID.
@@ -134,10 +201,10 @@ func (a *Adapter) SendWithButtons(ctx context.Context, recipient, text string, b
 	for _, b := range buttons {
 		rb = append(rb, router.ActionButton{Label: b.Label, Command: b.Command, Row: b.Row})
 	}
-	return a.sendWithButtons(ctx, recipient, text, rb)
+	return a.sendWithButtons(ctx, recipient, 0, text, rb)
 }
 
-func (a *Adapter) sendWithButtons(ctx context.Context, chatID, text string, buttons []router.ActionButton) error {
+func (a *Adapter) sendWithButtons(ctx context.Context, chatID string, replyToMsgID int64, text string, buttons []router.ActionButton) error {
 	if a.Token == "" {
 		return fmt.Errorf("TELEGRAM_BOT_TOKEN not configured")
 	}
@@ -150,6 +217,9 @@ func (a *Adapter) sendWithButtons(ctx context.Context, chatID, text string, butt
 			"chat_id":    chatID,
 			"text":       chunk,
 			"parse_mode": "Markdown",
+		}
+		if i == 0 && replyToMsgID > 0 {
+			payload["reply_to_message_id"] = replyToMsgID
 		}
 		if i == len(chunks)-1 && len(buttons) > 0 {
 			rows := buildTelegramKeyboardRows(buttons)
@@ -266,33 +336,83 @@ func (a *Adapter) startTypingLoop(ctx context.Context, chatID string) func() {
 
 // HandleUpdate processes a single Telegram Update (from webhook or long-polling).
 func (a *Adapter) HandleUpdate(ctx context.Context, u Update) error {
+	// Passive silent observation for watched Telegram groups and channels.
+	if a.OnObserve != nil {
+		if u.Message != nil && u.Message.Chat.Type != "private" {
+			text := strings.TrimSpace(u.Message.Text)
+			if text == "" {
+				text = strings.TrimSpace(u.Message.Caption)
+			}
+			if text != "" {
+				author := u.Message.From.Username
+				if author == "" {
+					author = strconv.FormatInt(u.Message.From.ID, 10)
+				}
+				a.OnObserve(ctx, strconv.FormatInt(u.Message.Chat.ID, 10), u.Message.Chat.Title, author, strconv.FormatInt(u.Message.MessageID, 10), text)
+			}
+		} else if u.ChannelPost != nil {
+			text := strings.TrimSpace(u.ChannelPost.Text)
+			if text == "" {
+				text = strings.TrimSpace(u.ChannelPost.Caption)
+			}
+			if text != "" {
+				a.OnObserve(ctx, strconv.FormatInt(u.ChannelPost.Chat.ID, 10), u.ChannelPost.Chat.Title, u.ChannelPost.Chat.Title, strconv.FormatInt(u.ChannelPost.MessageID, 10), text)
+			}
+		}
+	}
+
 	var msg router.InboundMessage
+	var replyToID int64
 	switch {
 	case u.Message != nil && strings.TrimSpace(u.Message.Text) != "":
+		isDM := u.Message.Chat.Type == "private"
+		text := strings.TrimSpace(u.Message.Text)
+		mentioned := false
+		botID, botUser := a.botIdentity()
+		if botUser != "" {
+			if stripped, hit := stripTelegramMention(text, botUser); hit {
+				mentioned = true
+				text = stripped
+			}
+		}
+		if u.Message.ReplyToMessage != nil {
+			if (botID > 0 && u.Message.ReplyToMessage.From.ID == botID) ||
+				(botUser != "" && strings.EqualFold(u.Message.ReplyToMessage.From.Username, botUser)) {
+				mentioned = true
+			}
+		}
+		if !isDM && !mentioned && !strings.HasPrefix(text, "/") {
+			return nil
+		}
+		if !isDM {
+			replyToID = u.Message.MessageID
+		}
 		msg = router.InboundMessage{
-			Platform: "telegram",
-			UserID:   strconv.FormatInt(u.Message.From.ID, 10),
-			ChatID:   strconv.FormatInt(u.Message.Chat.ID, 10),
-			Text:     strings.TrimSpace(u.Message.Text),
-			IsDM:     u.Message.Chat.Type == "private",
+			Platform:  "telegram",
+			UserID:    strconv.FormatInt(u.Message.From.ID, 10),
+			ChatID:    strconv.FormatInt(u.Message.Chat.ID, 10),
+			Text:      text,
+			IsDM:      isDM,
+			Mentioned: mentioned,
 		}
 	case u.CallbackQuery != nil && u.CallbackQuery.Message != nil && strings.TrimSpace(u.CallbackQuery.Data) != "":
 		a.answerCallback(ctx, u.CallbackQuery.ID)
 		msg = router.InboundMessage{
-			Platform: "telegram",
-			UserID:   strconv.FormatInt(u.CallbackQuery.From.ID, 10),
-			ChatID:   strconv.FormatInt(u.CallbackQuery.Message.Chat.ID, 10),
-			Text:     strings.TrimSpace(u.CallbackQuery.Data),
-			IsDM:     u.CallbackQuery.Message.Chat.Type == "private",
+			Platform:  "telegram",
+			UserID:    strconv.FormatInt(u.CallbackQuery.From.ID, 10),
+			ChatID:    strconv.FormatInt(u.CallbackQuery.Message.Chat.ID, 10),
+			Text:      strings.TrimSpace(u.CallbackQuery.Data),
+			IsDM:      u.CallbackQuery.Message.Chat.Type == "private",
+			Mentioned: true,
 		}
 	default:
 		return nil
 	}
 
-	var stopTyping func()
-	if a.Router.IsAllowed("telegram", msg.UserID, msg.IsDM) {
-		stopTyping = a.startTypingLoop(ctx, msg.ChatID)
+	if !a.Router.IsAllowedMessage(msg.Platform, msg.UserID, msg.IsDM, msg.Mentioned) {
+		return nil
 	}
+	stopTyping := a.startTypingLoop(ctx, msg.ChatID)
 	res := a.Router.Handle(ctx, msg)
 	if stopTyping != nil {
 		stopTyping()
@@ -300,7 +420,7 @@ func (a *Adapter) HandleUpdate(ctx context.Context, u Update) error {
 	if !res.Allowed {
 		return nil
 	}
-	if err := a.sendWithButtons(ctx, msg.ChatID, res.Text, res.Buttons); err != nil {
+	if err := a.sendWithButtons(ctx, msg.ChatID, replyToID, res.Text, res.Buttons); err != nil {
 		return err
 	}
 	for _, name := range res.OutboxFiles {
@@ -320,8 +440,34 @@ func (a *Adapter) HandleUpdate(ctx context.Context, u Update) error {
 	return nil
 }
 
+func stripTelegramMention(text, botUsername string) (string, bool) {
+	needle := "@" + strings.ToLower(strings.TrimSpace(botUsername))
+	if needle == "@" {
+		return text, false
+	}
+	lower := strings.ToLower(text)
+	idx := strings.Index(lower, needle)
+	if idx < 0 {
+		return text, false
+	}
+	// Strip all case-insensitive occurrences of @botUsername
+	var b strings.Builder
+	cur := 0
+	for {
+		pos := strings.Index(lower[cur:], needle)
+		if pos < 0 {
+			b.WriteString(text[cur:])
+			break
+		}
+		b.WriteString(text[cur : cur+pos])
+		cur += pos + len(needle)
+	}
+	return strings.TrimSpace(b.String()), true
+}
+
 // StartPolling runs a resilient Telegram getUpdates loop until ctx is cancelled.
 func (a *Adapter) StartPolling(ctx context.Context) {
+	a.LoadBotIdentity(ctx)
 	var offset int64
 	log.Println("[telegram] starting long-polling loop")
 	for {

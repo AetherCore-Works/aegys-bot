@@ -1,14 +1,13 @@
 package evolution
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
+
+	"github.com/AetherCore-Works/aegys-bot/internal/ollama"
 )
 
 // SynthesisInput carries compact telemetry signals into the local ollama-worker for off-peak analysis.
@@ -39,44 +38,32 @@ type Synthesizer interface {
 	Synthesize(ctx context.Context, input SynthesisInput) ([]SynthesizedProposal, error)
 }
 
-// OllamaWorker runs off-peak telemetry synthesis against a local Ollama server at zero cloud token cost.
+// OllamaWorker runs off-peak telemetry synthesis using the shared internal/ollama worker client.
 type OllamaWorker struct {
-	BaseURL string
-	Model   string
-	Client  *http.Client
+	Worker *ollama.Worker
 }
 
-// NewOllamaWorker constructs a local Ollama evolution synthesizer.
+// NewOllamaWorker constructs a local Ollama evolution synthesizer backed by internal/ollama.
 func NewOllamaWorker(baseURL, model string) *OllamaWorker {
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = "http://127.0.0.1:11434"
-	}
-	if strings.TrimSpace(model) == "" {
-		model = "qwen3:8b"
-	}
-	return &OllamaWorker{
-		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		Model:   strings.TrimSpace(model),
-		Client:  &http.Client{Timeout: 60 * time.Second},
-	}
+	return &OllamaWorker{Worker: ollama.NewWorker(baseURL, model)}
 }
 
-func (w *OllamaWorker) Name() string { return "ollama-worker:" + w.Model }
+func (w *OllamaWorker) Name() string {
+	if w == nil || w.Worker == nil {
+		return "ollama-worker"
+	}
+	return w.Worker.Name()
+}
 
 // Health checks whether the local Ollama instance is reachable.
 func (w *OllamaWorker) Health(ctx context.Context) (bool, string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.BaseURL+"/api/tags", nil)
-	if err != nil {
-		return false, err.Error()
+	if w == nil || w.Worker == nil {
+		return false, "not configured"
 	}
-	client := &http.Client{Timeout: 4 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
+	hCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if _, err := w.Worker.Health(hCtx); err != nil {
 		return false, err.Error()
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return false, fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
 	return true, "online"
 }
@@ -84,6 +71,9 @@ func (w *OllamaWorker) Health(ctx context.Context) (bool, string) {
 // Synthesize asks the local Ollama model to distill telemetry, repeated AI prompts, failures,
 // and user corrections into concrete self-improvement proposals.
 func (w *OllamaWorker) Synthesize(ctx context.Context, input SynthesisInput) ([]SynthesizedProposal, error) {
+	if w == nil || w.Worker == nil {
+		return nil, fmt.Errorf("ollama-worker not configured")
+	}
 	inputJSON, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
@@ -99,43 +89,10 @@ Rules:
 - Never duplicate existing_rules or existing_commands.
 - Keep titles <= 60 chars and rule_text <= 180 chars. Return at most 5 high-signal proposals.`
 
-	payload, _ := json.Marshal(map[string]any{
-		"model":  w.Model,
-		"stream": false,
-		"think":  false,
-		"format": "json",
-		"messages": []map[string]string{
-			{"role": "system", "content": sysPrompt},
-			{"role": "user", "content": string(inputJSON)},
-		},
-	})
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.BaseURL+"/api/chat", bytes.NewReader(payload))
+	content, err := w.Worker.Chat(ctx, sysPrompt, string(inputJSON))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := w.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("ollama-worker HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
-	}
-
-	var parsed struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return nil, err
-	}
-
-	content := stripThinkBlocks(parsed.Message.Content)
 	start := strings.Index(content, "{")
 	end := strings.LastIndex(content, "}")
 	if start < 0 || end <= start {
@@ -149,20 +106,4 @@ Rules:
 		return nil, err
 	}
 	return out.Proposals, nil
-}
-
-func stripThinkBlocks(s string) string {
-	for {
-		start := strings.Index(s, "<think>")
-		if start < 0 {
-			break
-		}
-		end := strings.Index(s[start:], "</think>")
-		if end < 0 {
-			s = s[:start]
-			break
-		}
-		s = s[:start] + s[start+end+len("</think>"):]
-	}
-	return strings.TrimSpace(s)
 }

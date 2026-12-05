@@ -29,9 +29,9 @@ func (r Role) String() string {
 
 // Guard evaluates inbound sender permissions across channels.
 type Guard struct {
-	admins  map[string]struct{}
-	users   map[string]struct{}
-	dmOnly  bool
+	admins map[string]struct{}
+	users  map[string]struct{}
+	dmOnly bool
 }
 
 // New builds an RBAC Guard from platform-scoped ("discord:123") or plain ("123") IDs.

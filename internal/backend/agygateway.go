@@ -281,10 +281,10 @@ func (g *AgyGateway) ToggleTask(ctx context.Context, taskID string, enabled bool
 func (g *AgyGateway) CreateTask(ctx context.Context, cronExpr, prompt string) (TaskInfo, error) {
 	var res struct {
 		Automation struct {
-			ID       string `json:"id"`
-			Name     string `json:"name"`
-			CronExpr string `json:"cron_expr"`
-			Enabled  bool   `json:"enabled"`
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			CronExpr  string `json:"cron_expr"`
+			Enabled   bool   `json:"enabled"`
 			NextRunAt string `json:"next_run_at"`
 		} `json:"automation"`
 	}

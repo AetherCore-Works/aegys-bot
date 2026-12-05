@@ -1,17 +1,12 @@
 package sentinel
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"regexp"
 	"strings"
-	"time"
 
 	"github.com/AetherCore-Works/aegys-bot/internal/backend"
+	"github.com/AetherCore-Works/aegys-bot/internal/ollama"
 )
 
 // Summarizer abstracts local LLM filtering and summarization (default: ollama-worker).
@@ -21,97 +16,20 @@ type Summarizer interface {
 	Health(ctx context.Context) (string, error)
 }
 
-var reThinkBlock = regexp.MustCompile(`(?is)<think>.*?</think>`)
-
-// OllamaWorker runs lightweight local summarization via Ollama for zero cloud token cost.
+// OllamaWorker runs lightweight local summarization via the shared internal/ollama worker client.
 type OllamaWorker struct {
-	BaseURL string
-	Model   string
-	Client  *http.Client
+	*ollama.Worker
 }
 
 func NewOllamaWorker(baseURL, model string) *OllamaWorker {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:11434"
-	}
-	model = strings.TrimSpace(model)
-	if model == "" {
-		model = "qwen3:8b"
-	}
-	return &OllamaWorker{
-		BaseURL: baseURL,
-		Model:   model,
-		Client:  &http.Client{Timeout: 90 * time.Second},
-	}
-}
-
-func (o *OllamaWorker) Name() string {
-	return "ollama-worker:" + o.Model
+	return &OllamaWorker{Worker: ollama.NewWorker(baseURL, model)}
 }
 
 func (o *OllamaWorker) Summarize(ctx context.Context, systemPrompt, userContent string) (string, error) {
-	messages := make([]map[string]string, 0, 2)
-	if strings.TrimSpace(systemPrompt) != "" {
-		messages = append(messages, map[string]string{"role": "system", "content": systemPrompt})
+	if o == nil || o.Worker == nil {
+		return "", fmt.Errorf("ollama-worker not configured")
 	}
-	messages = append(messages, map[string]string{"role": "user", "content": userContent})
-
-	raw, _ := json.Marshal(map[string]any{
-		"model":    o.Model,
-		"messages": messages,
-		"stream":   false,
-		"think":    false,
-		"options": map[string]any{
-			"temperature": 0.2,
-		},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.BaseURL+"/api/chat", bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := o.Client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("ollama-worker error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	var parsed struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return "", err
-	}
-	cleaned := strings.TrimSpace(reThinkBlock.ReplaceAllString(parsed.Message.Content, ""))
-	if cleaned == "" {
-		return "", fmt.Errorf("ollama-worker returned empty content")
-	}
-	return cleaned, nil
-}
-
-func (o *OllamaWorker) Health(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.BaseURL+"/api/tags", nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := o.Client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("ollama-worker tags returned %d", resp.StatusCode)
-	}
-	return fmt.Sprintf("ollama-worker reachable (%s, model=%s)", o.BaseURL, o.Model), nil
+	return o.Worker.Chat(ctx, systemPrompt, userContent)
 }
 
 // NoopSummarizer disables LLM summarization so pipelines always emit deterministic summaries.
@@ -153,7 +71,7 @@ func (b *BackendSummarizer) Summarize(ctx context.Context, systemPrompt, userCon
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(reThinkBlock.ReplaceAllString(res.Reply, "")), nil
+	return ollama.StripThinkBlocks(res.Reply), nil
 }
 
 func (b *BackendSummarizer) Health(ctx context.Context) (string, error) {

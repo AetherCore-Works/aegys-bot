@@ -23,6 +23,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/homeassistant"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
+	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
 	"github.com/AetherCore-Works/aegys-bot/internal/server"
 	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
@@ -54,6 +55,7 @@ func main() {
 	}
 
 	guard := rbac.New(cfg.AdminUserIDs, cfg.AllowedUserIDs, cfg.DMOnly)
+	guard.SetAllowGroupMentions(cfg.AllowGroupMentions)
 	rt := router.New(cfg.BotName, guard, aiBackend, customCmds)
 	if cfg.SessionStorePath != "" {
 		if err := rt.SetSessionStore(cfg.SessionStorePath); err != nil {
@@ -88,6 +90,13 @@ func main() {
 	defer stop()
 
 	if *devCLI {
+		if cfg.EnableSentinel {
+			if eng, err := initSentinel(cfg, aiBackend, nil, nil, nil); err != nil {
+				log.Printf("[sentinel] init warning in dev-cli: %v", err)
+			} else if eng != nil {
+				rt.SetSentinel(eng)
+			}
+		}
 		mock.RunCLI(ctx, rt, os.Stdin, os.Stdout)
 		return
 	}
@@ -106,6 +115,13 @@ func main() {
 		}
 		waAdapter = whatsapp.NewAdapter(provider, rt)
 		registry.Register(waAdapter)
+		if evo, ok := provider.(*whatsapp.EvolutionProvider); ok {
+			go func() {
+				idCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				_ = evo.LoadOwnerIdentity(idCtx)
+			}()
+		}
 		log.Printf("[aegys] whatsapp channel enabled (provider=%s)", provider.DriverName())
 	}
 
@@ -113,14 +129,19 @@ func main() {
 	if cfg.EnableTelegram {
 		tgAdapter = telegram.NewAdapter(cfg.TelegramBotToken, rt)
 		registry.Register(tgAdapter)
-		if cfg.TelegramMode == "polling" && cfg.TelegramBotToken != "" {
-			go tgAdapter.StartPolling(ctx)
+		if cfg.TelegramBotToken != "" {
+			if cfg.TelegramMode == "polling" {
+				go tgAdapter.StartPolling(ctx)
+			} else {
+				go tgAdapter.LoadBotIdentity(ctx)
+			}
 		}
 		log.Printf("[aegys] telegram channel enabled (mode=%s)", cfg.TelegramMode)
 	}
 
+	var dcAdapter *discord.Adapter
 	if cfg.EnableDiscord {
-		dcAdapter := discord.NewAdapter(cfg.DiscordBotToken, cfg.DiscordAppID, cfg.DiscordDevGuildID, rt)
+		dcAdapter = discord.NewAdapter(cfg.DiscordBotToken, cfg.DiscordAppID, cfg.DiscordDevGuildID, rt)
 		registry.Register(dcAdapter)
 		if cfg.DiscordBotToken != "" {
 			go dcAdapter.StartGateway(ctx)
@@ -128,10 +149,45 @@ func main() {
 		log.Println("[aegys] discord channel enabled (gateway v10)")
 	}
 
+	var sentinelEngine *sentinel.Engine
+	if cfg.EnableSentinel {
+		var err error
+		sentinelEngine, err = initSentinel(cfg, aiBackend, registry, waAdapter, dcAdapter)
+		if err != nil {
+			log.Fatalf("[aegys] sentinel init failed: %v", err)
+		}
+		rt.SetSentinel(sentinelEngine)
+		if dcAdapter != nil {
+			dcAdapter.OnObserve = func(obsCtx context.Context, channelID, author, msgID, text string) {
+				sentinelEngine.ObserveMessage(obsCtx, sentinel.ObservedMessage{
+					ID:       msgID,
+					Platform: "discord",
+					SourceID: channelID,
+					Author:   author,
+					Text:     text,
+				}, true)
+			}
+		}
+		if tgAdapter != nil {
+			tgAdapter.OnObserve = func(obsCtx context.Context, chatID, sourceName, author, msgID, text string) {
+				sentinelEngine.ObserveMessage(obsCtx, sentinel.ObservedMessage{
+					ID:       msgID,
+					Platform: "telegram",
+					SourceID: chatID,
+					Source:   sourceName,
+					Author:   author,
+					Text:     text,
+				}, true)
+			}
+		}
+		go sentinelEngine.Start(ctx)
+	}
+
 	srv := &server.Server{
 		Cfg:      cfg,
 		Router:   rt,
 		Registry: registry,
+		Sentinel: sentinelEngine,
 		WhatsApp: waAdapter,
 		Telegram: tgAdapter,
 	}
@@ -155,4 +211,141 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+}
+
+func initSentinel(cfg config.Settings, aiBackend backend.AIBackend, registry *channels.Registry, waAdapter *whatsapp.Adapter, dcAdapter *discord.Adapter) (*sentinel.Engine, error) {
+	sCfg, err := sentinel.LoadConfigFile(cfg.SentinelConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	stateStore, err := sentinel.NewStateStore(cfg.SentinelStateFile)
+	if err != nil {
+		return nil, err
+	}
+
+	var summarizer sentinel.Summarizer
+	switch cfg.SentinelAIMode {
+	case "none", "off", "disabled":
+		summarizer = sentinel.NoopSummarizer{}
+	case "backend":
+		summarizer = &sentinel.BackendSummarizer{Backend: aiBackend}
+	default:
+		summarizer = sentinel.NewOllamaWorker(cfg.SentinelOllamaURL, cfg.SentinelOllamaModel)
+	}
+
+	collector := sentinel.NewMultiCollector(
+		cfg.SentinelPlaywrightBin,
+		cfg.SentinelPlaywrightScript,
+		cfg.SentinelAllowScripts,
+	)
+
+	var historyFetcher sentinel.GroupHistoryFetcher
+	if waAdapter != nil {
+		if evo, ok := waAdapter.Provider.(*whatsapp.EvolutionProvider); ok {
+			historyFetcher = &evolutionHistoryAdapter{evo: evo}
+		}
+	}
+	var discordFetcher sentinel.DiscordFetcher
+	if dcAdapter != nil && cfg.DiscordBotToken != "" {
+		discordFetcher = &discordHistoryAdapter{dc: dcAdapter}
+	}
+
+	return sentinel.NewEngine(sentinel.EngineOptions{
+		Config:         sCfg,
+		DefaultNotify:  sentinel.ParseNotifyTargets(cfg.SentinelNotifyTargets),
+		Collector:      collector,
+		Summarizer:     summarizer,
+		State:          stateStore,
+		Registry:       registry,
+		HistoryFetcher: historyFetcher,
+		DiscordFetcher: discordFetcher,
+		GitHubToken:    cfg.GitHubToken,
+		TickInterval:   time.Duration(cfg.SentinelTickSeconds) * time.Second,
+	})
+}
+
+type discordHistoryAdapter struct {
+	dc *discord.Adapter
+}
+
+func (a *discordHistoryAdapter) ListDiscordGuilds(ctx context.Context) ([]sentinel.DiscordGuild, error) {
+	guilds, err := a.dc.ListGuilds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sentinel.DiscordGuild, 0, len(guilds))
+	for _, g := range guilds {
+		out = append(out, sentinel.DiscordGuild{ID: g.ID, Name: g.Name})
+	}
+	return out, nil
+}
+
+func (a *discordHistoryAdapter) ListDiscordChannels(ctx context.Context, guildID string) ([]sentinel.DiscordChannel, error) {
+	chans, err := a.dc.ListGuildChannels(ctx, guildID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sentinel.DiscordChannel, 0, len(chans))
+	for _, c := range chans {
+		out = append(out, sentinel.DiscordChannel{ID: c.ID, GuildID: c.GuildID, Name: c.Name, Type: c.Type})
+	}
+	return out, nil
+}
+
+func (a *discordHistoryAdapter) FetchDiscordMessages(ctx context.Context, channelID string, limit int) ([]sentinel.ObservedMessage, error) {
+	msgs, err := a.dc.FetchChannelMessages(ctx, channelID, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sentinel.ObservedMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, sentinel.ObservedMessage{
+			ID:       m.ID,
+			Platform: "discord",
+			SourceID: m.ChannelID,
+			Author:   m.Author,
+			Text:     m.Text,
+			At:       m.Timestamp,
+		})
+	}
+	return out, nil
+}
+
+type evolutionHistoryAdapter struct {
+	evo *whatsapp.EvolutionProvider
+}
+
+func (a *evolutionHistoryAdapter) ListWhatsAppGroups(ctx context.Context) ([]sentinel.WatchedGroup, error) {
+	groups, err := a.evo.ListGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sentinel.WatchedGroup, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, sentinel.WatchedGroup{
+			ID:   g.ID,
+			Name: g.Name,
+			Size: g.Size,
+		})
+	}
+	return out, nil
+}
+
+func (a *evolutionHistoryAdapter) FetchWhatsAppMessages(ctx context.Context, groupJID string, limit int) ([]sentinel.ObservedMessage, error) {
+	msgs, err := a.evo.FetchGroupMessages(ctx, groupJID, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sentinel.ObservedMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, sentinel.ObservedMessage{
+			ID:       m.ID,
+			Platform: "whatsapp",
+			SourceID: m.ChatID,
+			Author:   m.Author,
+			Text:     m.Text,
+			At:       time.Unix(m.Timestamp, 0),
+		})
+	}
+	return out, nil
 }

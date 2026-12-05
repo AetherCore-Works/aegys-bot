@@ -36,12 +36,14 @@ type Guard struct {
 }
 
 // New builds an RBAC Guard from platform-scoped ("discord:123") or plain ("123") IDs.
+// When dmOnly is true, allowGroupMentions defaults to false (secure-by-default); callers must
+// explicitly opt in via SetAllowGroupMentions(true) to allow @mention commands in groups/servers.
 func New(adminIDs, allowedIDs []string, dmOnly bool) *Guard {
 	g := &Guard{
 		admins:             make(map[string]struct{}, len(adminIDs)),
 		users:              make(map[string]struct{}, len(allowedIDs)),
 		dmOnly:             dmOnly,
-		allowGroupMentions: true,
+		allowGroupMentions: !dmOnly,
 	}
 	for _, id := range adminIDs {
 		if norm := normalizeEntry(id); norm != "" {

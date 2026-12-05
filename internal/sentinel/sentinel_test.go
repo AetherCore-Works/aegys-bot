@@ -157,6 +157,8 @@ func TestPriceMonitorTargetStockAndNoNoise(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	testCol := NewMultiCollector("", "", false)
+	testCol.AllowPrivateURLs = true
 	useAI := false
 	eng, err := NewEngine(EngineOptions{
 		Config: ConfigFile{
@@ -179,8 +181,9 @@ func TestPriceMonitorTargetStockAndNoNoise(t *testing.T) {
 				},
 			}},
 		},
-		State:    store,
-		Registry: reg,
+		Collector: testCol,
+		State:     store,
+		Registry:  reg,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +272,8 @@ func TestJobsRadarFilteringDedupAndOllamaWorker(t *testing.T) {
 	mockCh := &fakeSender{}
 	reg.Register(mockCh)
 
+	testCol := NewMultiCollector("", "", false)
+	testCol.AllowPrivateURLs = true
 	eng, err := NewEngine(EngineOptions{
 		Config: ConfigFile{
 			DefaultNotify: []NotifyTarget{{Platform: "mock", Recipient: "admin"}},
@@ -292,6 +297,7 @@ func TestJobsRadarFilteringDedupAndOllamaWorker(t *testing.T) {
 				},
 			}},
 		},
+		Collector:  testCol,
 		Summarizer: NewOllamaWorker(ollamaServer.URL, "qwen3:8b"),
 		Registry:   reg,
 	})
@@ -345,6 +351,8 @@ func TestGitHubRadarReleasesPRsIssuesAndCVEs(t *testing.T) {
 	}))
 	defer ghServer.Close()
 
+	testCol := NewMultiCollector("", "", false)
+	testCol.AllowPrivateURLs = true
 	eng, err := NewEngine(EngineOptions{
 		Config: ConfigFile{
 			Jobs: []JobConfig{{
@@ -364,6 +372,7 @@ func TestGitHubRadarReleasesPRsIssuesAndCVEs(t *testing.T) {
 				},
 			}},
 		},
+		Collector:  testCol,
 		Summarizer: NoopSummarizer{},
 	})
 	if err != nil {
@@ -422,6 +431,8 @@ func TestBriefingConsolidatesNewsAndSentinelDigests(t *testing.T) {
 		At:      now.Add(-2 * time.Hour),
 	})
 
+	testCol := NewMultiCollector("", "", false)
+	testCol.AllowPrivateURLs = true
 	useAI := false
 	eng, err := NewEngine(EngineOptions{
 		Config: ConfigFile{
@@ -443,7 +454,8 @@ func TestBriefingConsolidatesNewsAndSentinelDigests(t *testing.T) {
 				},
 			}},
 		},
-		State: store,
+		Collector: testCol,
+		State:     store,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -481,6 +493,43 @@ func TestLoadExampleSentinelConfigAndScriptGuard(t *testing.T) {
 	}
 	if _, err := collector.Fetch(context.Background(), FetchRequest{Collector: CollectorPlaywright, URL: "https://example.com"}); err == nil {
 		t.Fatal("expected playwright collector to be blocked when AllowScripts=false")
+	}
+
+	// SSRF protection must block loopback, private LAN, and cloud metadata endpoints by default.
+	for _, blocked := range []string{
+		"http://127.0.0.1:8088/api/health",
+		"http://localhost:8090/healthz",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://192.168.1.1/admin",
+		"http://10.0.0.1/",
+		"http://host.docker.internal:8085/",
+		"file:///etc/passwd",
+	} {
+		if _, err := collector.Fetch(context.Background(), FetchRequest{Collector: CollectorHTTP, URL: blocked}); err == nil || !strings.Contains(err.Error(), "ssrf blocked") {
+			t.Fatalf("expected SSRF block for %q, got err=%v", blocked, err)
+		}
+	}
+
+	// Script collector hardening: block shells by default and enforce explicit allowlists + secret scrubbing.
+	scriptCol := NewMultiCollector("node", "scripts/sentinel-playwright.mjs", true)
+	if err := scriptCol.validateScriptCommand("bash"); err == nil {
+		t.Fatal("expected bash shell interpreter to be rejected by default")
+	}
+	if err := scriptCol.validateScriptCommand("python3;rm -rf /"); err == nil {
+		t.Fatal("expected shell metacharacters to be rejected")
+	}
+	scriptCol.AllowedScriptCommands = []string{"python3"}
+	if err := scriptCol.validateScriptCommand("python3"); err != nil {
+		t.Fatalf("expected allowlisted command to pass, got %v", err)
+	}
+	if err := scriptCol.validateScriptCommand("curl"); err == nil {
+		t.Fatal("expected non-allowlisted command to be rejected")
+	}
+	t.Setenv("AEGYS_API_SECRET", "top-secret-test-value")
+	for _, kv := range sanitizedScriptEnv("https://example.com") {
+		if strings.HasPrefix(kv, "AEGYS_API_SECRET=") {
+			t.Fatal("expected sensitive secret env var to be stripped from script subprocess environment")
+		}
 	}
 }
 

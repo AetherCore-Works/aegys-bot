@@ -81,6 +81,8 @@ func TestSentinelAPIEndpoints(t *testing.T) {
 	mockCh := mock.NewAdapter()
 	reg.Register(mockCh)
 
+	testCol := sentinel.NewMultiCollector("", "", false)
+	testCol.AllowPrivateURLs = true
 	useAI := false
 	eng, err := sentinel.NewEngine(sentinel.EngineOptions{
 		Config: sentinel.ConfigFile{
@@ -98,7 +100,8 @@ func TestSentinelAPIEndpoints(t *testing.T) {
 				},
 			}},
 		},
-		Registry: reg,
+		Collector: testCol,
+		Registry:  reg,
 	})
 	if err != nil {
 		t.Fatal(err)

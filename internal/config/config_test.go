@@ -42,6 +42,12 @@ func TestLoadDefaultsAndDotEnv(t *testing.T) {
 	if !cfg.DMOnly {
 		t.Fatal("DMOnly should default to true")
 	}
+	if cfg.AllowGroupMentions {
+		t.Fatal("AllowGroupMentions should default to false when DMOnly=true (secure-by-default)")
+	}
+	if cfg.SentinelAllowPrivateURLs || cfg.SentinelAllowScripts {
+		t.Fatal("SentinelAllowPrivateURLs and SentinelAllowScripts must default to false")
+	}
 	if !cfg.EnableSentinel || cfg.SentinelOllamaModel != "llama3.2:3b" || cfg.SentinelNotifyTargets != "discord:111" {
 		t.Fatalf("unexpected sentinel config load: %+v", cfg)
 	}

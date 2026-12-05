@@ -5,15 +5,21 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const maxCollectorBytes = 5 << 20 // 5 MiB safety cap per fetched document
+const (
+	maxCollectorBytes   = 5 << 20 // 5 MiB safety cap per fetched document
+	maxRedirects        = 5
+	defaultScriptTimout = 30 * time.Second
+)
 
 // FetchRequest specifies how a Sentinel pipeline acquires raw content.
 type FetchRequest struct {
@@ -44,14 +50,16 @@ type Collector interface {
 
 // MultiCollector dispatches fetch requests to HTTP, Script, or Playwright backends.
 type MultiCollector struct {
-	HTTPClient       *http.Client
-	UserAgent        string
-	PlaywrightBin    string // e.g. "node"
-	PlaywrightScript string // e.g. "scripts/sentinel-playwright.mjs"
-	AllowScripts     bool
+	HTTPClient            *http.Client
+	UserAgent             string
+	PlaywrightBin         string // e.g. "node"
+	PlaywrightScript      string // e.g. "scripts/sentinel-playwright.mjs"
+	AllowScripts          bool
+	AllowPrivateURLs      bool     // Default false: SSRF guard blocks loopback/private/metadata IPs
+	AllowedScriptCommands []string // Optional allowlist of permitted executable names/paths when AllowScripts=true
 }
 
-// NewMultiCollector builds a collector with safe defaults.
+// NewMultiCollector builds a collector with safe defaults (SSRF protection enabled, scripts disabled).
 func NewMultiCollector(playwrightBin, playwrightScript string, allowScripts bool) *MultiCollector {
 	if strings.TrimSpace(playwrightBin) == "" {
 		playwrightBin = "node"
@@ -60,11 +68,44 @@ func NewMultiCollector(playwrightBin, playwrightScript string, allowScripts bool
 		playwrightScript = "scripts/sentinel-playwright.mjs"
 	}
 	return &MultiCollector{
-		HTTPClient:       &http.Client{Timeout: 30 * time.Second},
 		UserAgent:        "AegysSentinel/1.0 (+https://github.com/AetherCore-Works/aegys-bot)",
 		PlaywrightBin:    playwrightBin,
 		PlaywrightScript: playwrightScript,
 		AllowScripts:     allowScripts,
+		AllowPrivateURLs: false,
+	}
+}
+
+func (c *MultiCollector) httpClient() *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	allowPrivate := c.AllowPrivateURLs
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 15 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy:                 nil, // Disable ambient HTTP_PROXY so SSRF checks cannot be bypassed
+		DialContext:           safeSentinelDialContext(dialer, allowPrivate),
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 25 * time.Second,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       30 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return fmt.Errorf("stopped after %d redirects", maxRedirects)
+			}
+			if _, err := ValidateTargetURL(req.Context(), req.URL.String(), allowPrivate); err != nil {
+				return err
+			}
+			return nil
+		},
 	}
 }
 
@@ -95,6 +136,10 @@ func (c *MultiCollector) fetchHTTP(ctx context.Context, req FetchRequest) (Fetch
 	if strings.TrimSpace(req.URL) == "" {
 		return FetchResult{}, fmt.Errorf("http collector requires a url")
 	}
+	if _, err := ValidateTargetURL(ctx, req.URL, c.AllowPrivateURLs); err != nil {
+		return FetchResult{}, err
+	}
+
 	method := strings.TrimSpace(req.Method)
 	if method == "" {
 		method = http.MethodGet
@@ -114,11 +159,7 @@ func (c *MultiCollector) fetchHTTP(ctx context.Context, req FetchRequest) (Fetch
 		}
 	}
 
-	client := c.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
-	}
-	resp, err := client.Do(httpReq)
+	resp, err := c.httpClient().Do(httpReq)
 	if err != nil {
 		return FetchResult{}, err
 	}
@@ -148,24 +189,97 @@ func (c *MultiCollector) fetchScript(ctx context.Context, req FetchRequest) (Fet
 	if !c.AllowScripts {
 		return FetchResult{}, fmt.Errorf("script collector is disabled (set SENTINEL_ALLOW_SCRIPTS=true to enable)")
 	}
-	if strings.TrimSpace(req.Command) == "" {
+	command := strings.TrimSpace(req.Command)
+	if command == "" {
 		return FetchResult{}, fmt.Errorf("script collector requires a command")
 	}
-	cmd := exec.CommandContext(ctx, req.Command, req.Args...)
-	if req.URL != "" {
-		cmd.Env = append(os.Environ(), "AEGYS_TARGET_URL="+req.URL)
+	if err := c.validateScriptCommand(command); err != nil {
+		return FetchResult{}, err
 	}
+	if strings.TrimSpace(req.URL) != "" {
+		if _, err := ValidateTargetURL(ctx, req.URL, c.AllowPrivateURLs); err != nil {
+			return FetchResult{}, err
+		}
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultScriptTimout)
+		defer cancel()
+	}
+
+	cmd := exec.CommandContext(ctx, command, req.Args...)
+	cmd.Env = sanitizedScriptEnv(req.URL)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, limit: maxCollectorBytes}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, limit: 16 << 10}
 	if err := cmd.Run(); err != nil {
-		return FetchResult{}, fmt.Errorf("script collector %q failed: %w (stderr: %s)", req.Command, err, strings.TrimSpace(stderr.String()))
+		return FetchResult{}, fmt.Errorf("script collector %q failed: %w (stderr: %s)", command, err, strings.TrimSpace(stderr.String()))
 	}
 	return FetchResult{
 		Body:       stdout.Bytes(),
 		StatusCode: http.StatusOK,
 		FinalURL:   req.URL,
 	}, nil
+}
+
+func (c *MultiCollector) validateScriptCommand(command string) error {
+	if strings.ContainsAny(command, ";|&`$<>") || strings.Contains(command, "..") {
+		return fmt.Errorf("script collector rejected unsafe command %q", command)
+	}
+	base := strings.ToLower(filepath.Base(command))
+	// When an explicit command allowlist is configured, enforce exact match on command or basename.
+	if len(c.AllowedScriptCommands) > 0 {
+		for _, allowed := range c.AllowedScriptCommands {
+			a := strings.TrimSpace(allowed)
+			if a == "" {
+				continue
+			}
+			if strings.EqualFold(command, a) || strings.EqualFold(base, strings.ToLower(filepath.Base(a))) {
+				return nil
+			}
+		}
+		return fmt.Errorf("script command %q is not in SENTINEL_ALLOWED_SCRIPT_COMMANDS allowlist", command)
+	}
+	// Block interactive shell binaries by default unless explicitly allowlisted.
+	switch strings.TrimSuffix(base, ".exe") {
+	case "sh", "bash", "zsh", "fish", "cmd", "powershell", "pwsh":
+		return fmt.Errorf("shell interpreter %q blocked by default; specify the script runtime directly or allowlist it via SENTINEL_ALLOWED_SCRIPT_COMMANDS", command)
+	}
+	return nil
+}
+
+// sanitizedScriptEnv returns a filtered environment for script/Playwright subprocesses
+// that strips Aegys secrets, channel tokens, and API keys to limit blast radius.
+func sanitizedScriptEnv(targetURL string) []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(strings.TrimSpace(k))
+		if isSensitiveEnvKey(upper) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	if strings.TrimSpace(targetURL) != "" {
+		out = append(out, "AEGYS_TARGET_URL="+strings.TrimSpace(targetURL))
+	}
+	return out
+}
+
+func isSensitiveEnvKey(upperKey string) bool {
+	for _, needle := range []string{
+		"SECRET", "TOKEN", "API_KEY", "APIKEY", "PASSWORD", "PASSWD", "PRIVATE_KEY",
+		"GITHUB_TOKEN", "DISCORD_", "TELEGRAM_", "EVOLUTION_API_KEY", "AGY_GATEWAY_",
+		"OPENAI_", "HOMEASSISTANT_TOKEN", "DISBOX_API_TOKEN", "PLANE_API_KEY",
+	} {
+		if strings.Contains(upperKey, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *MultiCollector) fetchPlaywright(ctx context.Context, req FetchRequest) (FetchResult, error) {
@@ -175,11 +289,23 @@ func (c *MultiCollector) fetchPlaywright(ctx context.Context, req FetchRequest) 
 	if strings.TrimSpace(req.URL) == "" {
 		return FetchResult{}, fmt.Errorf("playwright collector requires a url")
 	}
+	if _, err := ValidateTargetURL(ctx, req.URL, c.AllowPrivateURLs); err != nil {
+		return FetchResult{}, err
+	}
 
 	bin := strings.TrimSpace(req.Command)
 	if bin == "" {
 		bin = c.PlaywrightBin
 	}
+	if err := c.validateScriptCommand(bin); err != nil {
+		return FetchResult{}, err
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+	}
+
 	args := make([]string, 0, len(req.Args)+8)
 	if len(req.Args) > 0 {
 		args = append(args, req.Args...)
@@ -198,6 +324,7 @@ func (c *MultiCollector) fetchPlaywright(ctx context.Context, req FetchRequest) 
 	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = sanitizedScriptEnv(req.URL)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, limit: maxCollectorBytes}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, limit: 16 << 10}

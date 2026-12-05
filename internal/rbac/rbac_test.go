@@ -34,9 +34,13 @@ func TestGuardRolesAndDMOnly(t *testing.T) {
 	if !CanExecute(RoleAdmin, RoleUser) {
 		t.Fatal("RoleAdmin must satisfy RoleUser requirement")
 	}
-	// Group @mention is allowed for authorized users by default, still denied for strangers
+	// Secure-by-default: when dmOnly=true, group @mentions are denied until explicitly opted in.
+	if got := g.RoleForMessage("discord", "111111111111111111", false, true); got != RoleDenied {
+		t.Fatalf("expected RoleDenied for group mention by default when dmOnly=true, got %v", got)
+	}
+	g.SetAllowGroupMentions(true)
 	if got := g.RoleForMessage("discord", "111111111111111111", false, true); got != RoleAdmin {
-		t.Fatalf("expected RoleAdmin for mentioned admin in group, got %v", got)
+		t.Fatalf("expected RoleAdmin for mentioned admin in group when opted in, got %v", got)
 	}
 	if got := g.RoleForMessage("discord", "999999999999999999", false, true); got != RoleDenied {
 		t.Fatalf("expected RoleDenied for stranger even when mentioning bot, got %v", got)

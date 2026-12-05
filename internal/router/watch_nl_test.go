@@ -206,6 +206,7 @@ func TestNaturalWatchEndToEndDiscord(t *testing.T) {
 	}
 
 	guard := rbac.New([]string{"discord:u-admin"}, nil, true)
+	guard.SetAllowGroupMentions(true)
 	rt := New("Aegys", guard, backend.NewMock(), nil)
 	rt.SetSentinel(eng)
 

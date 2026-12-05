@@ -238,6 +238,8 @@ func initSentinel(cfg config.Settings, aiBackend backend.AIBackend, registry *ch
 		cfg.SentinelPlaywrightScript,
 		cfg.SentinelAllowScripts,
 	)
+	collector.AllowPrivateURLs = cfg.SentinelAllowPrivateURLs
+	collector.AllowedScriptCommands = cfg.SentinelAllowedScriptCmds
 
 	var historyFetcher sentinel.GroupHistoryFetcher
 	if waAdapter != nil {

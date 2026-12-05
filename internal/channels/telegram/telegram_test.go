@@ -35,6 +35,7 @@ func TestTelegramHandleUpdateWithInlineButtons(t *testing.T) {
 	defer srv.Close()
 
 	guard := rbac.New([]string{"telegram:222222222"}, nil, true)
+	guard.SetAllowGroupMentions(true)
 	rt := router.New("Aegys", guard, backend.NewMock(), nil)
 	adapter := NewAdapter("fake-token", rt)
 	adapter.BaseURL = srv.URL
@@ -98,6 +99,7 @@ func TestTelegramGroupMentionChatbot(t *testing.T) {
 	defer srv.Close()
 
 	guard := rbac.New([]string{"telegram:222222222"}, nil, true)
+	guard.SetAllowGroupMentions(true)
 	rt := router.New("Aegys", guard, backend.NewMock(), nil)
 	adapter := NewAdapter("fake-token", rt)
 	adapter.BaseURL = srv.URL

@@ -207,6 +207,7 @@ func TestDiscordGuildMentionChatbot(t *testing.T) {
 	defer srv.Close()
 
 	guard := rbac.New([]string{"discord:u-admin"}, nil, true)
+	guard.SetAllowGroupMentions(true)
 	rt := router.New("Aegys", guard, &fakeOutboxBackend{Mock: backend.NewMock()}, nil)
 	adapter := NewAdapter("test-tok", "bot-999", "", rt)
 	adapter.APIBase = srv.URL
@@ -271,6 +272,7 @@ func TestDiscordSendChannelFileAndOutboxDelivery(t *testing.T) {
 	defer srv.Close()
 
 	guard := rbac.New([]string{"discord:u-admin"}, nil, true)
+	guard.SetAllowGroupMentions(true)
 	rt := router.New("Aegys", guard, &fakeOutboxBackend{Mock: backend.NewMock()}, nil)
 	adapter := NewAdapter("test-tok", "app-1", "", rt)
 	adapter.APIBase = srv.URL

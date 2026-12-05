@@ -19,15 +19,15 @@ type Settings struct {
 	EnableMock bool
 
 	// AI Backend selection: mock | agy-gateway | ollama | openai
-	AIBackend       string
-	AISystemPrompt  string
-	AgyGatewayURL   string
+	AIBackend        string
+	AISystemPrompt   string
+	AgyGatewayURL    string
 	AgyGatewaySecret string
-	OllamaURL       string
-	OllamaModel     string
-	OpenAIBaseURL   string
-	OpenAIAPIKey    string
-	OpenAIModel     string
+	OllamaURL        string
+	OllamaModel      string
+	OpenAIBaseURL    string
+	OpenAIAPIKey     string
+	OpenAIModel      string
 
 	// RBAC
 	AdminUserIDs       []string
@@ -48,14 +48,14 @@ type Settings struct {
 	TelegramWebhookSecret string
 
 	// WhatsApp (Pluggable Provider)
-	EnableWhatsApp          bool
-	WhatsAppProvider        string // evolution | webhook
-	WhatsAppWebhookSecret   string
-	EvolutionAPIURL         string
-	EvolutionInstance       string
-	EvolutionAPIKey         string
-	WhatsAppGenericSendURL  string
-	WhatsAppGenericAuthTok  string
+	EnableWhatsApp         bool
+	WhatsAppProvider       string // evolution | webhook
+	WhatsAppWebhookSecret  string
+	EvolutionAPIURL        string
+	EvolutionInstance      string
+	EvolutionAPIKey        string
+	WhatsAppGenericSendURL string
+	WhatsAppGenericAuthTok string
 
 	// Optional Disbox integration
 	DisboxURL      string
@@ -77,18 +77,20 @@ type Settings struct {
 	HomeAssistantEntitiesFile string
 
 	// Sentinel & Scraping (Scheduled Intelligent Monitoring)
-	EnableSentinel           bool
-	SentinelConfigFile       string
-	SentinelStateFile        string
-	SentinelNotifyTargets    string
-	SentinelAIMode           string // ollama | none | backend
-	SentinelOllamaURL        string
-	SentinelOllamaModel      string
-	SentinelAllowScripts     bool
-	SentinelPlaywrightBin    string
-	SentinelPlaywrightScript string
-	SentinelTickSeconds      int
-	GitHubToken              string
+	EnableSentinel            bool
+	SentinelConfigFile        string
+	SentinelStateFile         string
+	SentinelNotifyTargets     string
+	SentinelAIMode            string // ollama | none | backend
+	SentinelOllamaURL         string
+	SentinelOllamaModel       string
+	SentinelAllowScripts      bool
+	SentinelAllowPrivateURLs  bool
+	SentinelAllowedScriptCmds []string
+	SentinelPlaywrightBin     string
+	SentinelPlaywrightScript  string
+	SentinelTickSeconds       int
+	GitHubToken               string
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -107,6 +109,7 @@ func Load(dotenvPath string) Settings {
 	}
 	ollamaURL := strings.TrimRight(envOr("OLLAMA_URL", "http://127.0.0.1:11434"), "/")
 	ollamaModel := envOr("OLLAMA_MODEL", "qwen3:8b")
+	dmOnly := boolEnv("DM_ONLY", true)
 
 	return Settings{
 		Host:             envOr("AEGYS_HOST", "127.0.0.1"),
@@ -130,8 +133,8 @@ func Load(dotenvPath string) Settings {
 
 		AdminUserIDs:       splitCSV(os.Getenv("ADMIN_USER_IDS")),
 		AllowedUserIDs:     splitCSV(os.Getenv("ALLOWED_USER_IDS")),
-		DMOnly:             boolEnv("DM_ONLY", true),
-		AllowGroupMentions: boolEnv("ALLOW_GROUP_MENTIONS", true),
+		DMOnly:             dmOnly,
+		AllowGroupMentions: boolEnv("ALLOW_GROUP_MENTIONS", !dmOnly),
 
 		EnableDiscord:     boolEnv("ENABLE_DISCORD", false),
 		DiscordBotToken:   strings.TrimSpace(os.Getenv("DISCORD_BOT_TOKEN")),
@@ -167,18 +170,20 @@ func Load(dotenvPath string) Settings {
 		HomeAssistantToken:        strings.TrimSpace(os.Getenv("HOMEASSISTANT_TOKEN")),
 		HomeAssistantEntitiesFile: envOr("HOMEASSISTANT_ENTITIES_FILE", "config/homeassistant.entities.example.json"),
 
-		EnableSentinel:           boolEnv("ENABLE_SENTINEL", false),
-		SentinelConfigFile:       envOr("SENTINEL_CONFIG_FILE", "config/sentinel.example.json"),
-		SentinelStateFile:        envOr("SENTINEL_STATE_FILE", "data/sentinel-state.json"),
-		SentinelNotifyTargets:    strings.TrimSpace(os.Getenv("SENTINEL_NOTIFY_TARGETS")),
-		SentinelAIMode:           strings.ToLower(envOr("SENTINEL_AI_MODE", "ollama")),
-		SentinelOllamaURL:        strings.TrimRight(envOr("SENTINEL_OLLAMA_URL", ollamaURL), "/"),
-		SentinelOllamaModel:      envOr("SENTINEL_OLLAMA_MODEL", ollamaModel),
-		SentinelAllowScripts:     boolEnv("SENTINEL_ALLOW_SCRIPTS", false),
-		SentinelPlaywrightBin:    envOr("SENTINEL_PLAYWRIGHT_BIN", "node"),
-		SentinelPlaywrightScript: envOr("SENTINEL_PLAYWRIGHT_SCRIPT", "scripts/sentinel-playwright.mjs"),
-		SentinelTickSeconds:      sentinelTick,
-		GitHubToken:              strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		EnableSentinel:            boolEnv("ENABLE_SENTINEL", false),
+		SentinelConfigFile:        envOr("SENTINEL_CONFIG_FILE", "config/sentinel.example.json"),
+		SentinelStateFile:         envOr("SENTINEL_STATE_FILE", "data/sentinel-state.json"),
+		SentinelNotifyTargets:     strings.TrimSpace(os.Getenv("SENTINEL_NOTIFY_TARGETS")),
+		SentinelAIMode:            strings.ToLower(envOr("SENTINEL_AI_MODE", "ollama")),
+		SentinelOllamaURL:         strings.TrimRight(envOr("SENTINEL_OLLAMA_URL", ollamaURL), "/"),
+		SentinelOllamaModel:       envOr("SENTINEL_OLLAMA_MODEL", ollamaModel),
+		SentinelAllowScripts:      boolEnv("SENTINEL_ALLOW_SCRIPTS", false),
+		SentinelAllowPrivateURLs:  boolEnv("SENTINEL_ALLOW_PRIVATE_URLS", false),
+		SentinelAllowedScriptCmds: splitCSV(os.Getenv("SENTINEL_ALLOWED_SCRIPT_COMMANDS")),
+		SentinelPlaywrightBin:     envOr("SENTINEL_PLAYWRIGHT_BIN", "node"),
+		SentinelPlaywrightScript:  envOr("SENTINEL_PLAYWRIGHT_SCRIPT", "scripts/sentinel-playwright.mjs"),
+		SentinelTickSeconds:       sentinelTick,
+		GitHubToken:               strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
 	}
 }
 

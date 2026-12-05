@@ -20,6 +20,11 @@ func TestTelegramHandleUpdateWithInlineButtons(t *testing.T) {
 	var gotText string
 	var hasKeyboard bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendChatAction") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		gotText, _ = body["text"].(string)
@@ -30,6 +35,7 @@ func TestTelegramHandleUpdateWithInlineButtons(t *testing.T) {
 	defer srv.Close()
 
 	guard := rbac.New([]string{"telegram:222222222"}, nil, true)
+	guard.SetAllowGroupMentions(true)
 	rt := router.New("Aegys", guard, backend.NewMock(), nil)
 	adapter := NewAdapter("fake-token", rt)
 	adapter.BaseURL = srv.URL
@@ -71,6 +77,52 @@ func TestTelegramMarkdownFallbackOn400(t *testing.T) {
 	}
 	if attempts != 2 || lastParseMode != nil {
 		t.Fatalf("expected 2 attempts with plain-text fallback, got attempts=%d lastParseMode=%v", attempts, lastParseMode)
+	}
+}
+
+func TestTelegramGroupMentionChatbot(t *testing.T) {
+	var gotText string
+	var gotReplyTo float64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sendChatAction") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotText, _ = body["text"].(string)
+		gotReplyTo, _ = body["reply_to_message_id"].(float64)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	guard := rbac.New([]string{"telegram:222222222"}, nil, true)
+	guard.SetAllowGroupMentions(true)
+	rt := router.New("Aegys", guard, backend.NewMock(), nil)
+	adapter := NewAdapter("fake-token", rt)
+	adapter.BaseURL = srv.URL
+	adapter.SetBotIdentity(999, "aegys_bot")
+
+	// Casual non-mention in group must be ignored
+	var casual Update
+	_ = json.Unmarshal([]byte(`{"update_id":10,"message":{"message_id":50,"chat":{"id":-1001,"type":"supergroup"},"from":{"id":222222222},"text":"ola pessoal"}}`), &casual)
+	if err := adapter.HandleUpdate(context.Background(), casual); err != nil {
+		t.Fatal(err)
+	}
+	if gotText != "" {
+		t.Fatalf("expected non-mention group message ignored, got %q", gotText)
+	}
+
+	// Mentioning @aegys_bot in group replies as chatbot with reply_to_message_id
+	var mention Update
+	_ = json.Unmarshal([]byte(`{"update_id":11,"message":{"message_id":51,"chat":{"id":-1001,"type":"supergroup"},"from":{"id":222222222},"text":"@aegys_bot explique docker"}}`), &mention)
+	if err := adapter.HandleUpdate(context.Background(), mention); err != nil {
+		t.Fatal(err)
+	}
+	if gotReplyTo != 51 || !strings.Contains(gotText, "explique docker") || strings.Contains(gotText, "@aegys_bot") {
+		t.Fatalf("unexpected telegram group mention reply: replyTo=%v text=%q", gotReplyTo, gotText)
 	}
 }
 
@@ -123,20 +175,8 @@ func TestTelegramSendFileAndTyping(t *testing.T) {
 		t.Fatalf("SendFile doc failed: %v", err)
 	}
 
-	upd := Update{UpdateID: 2}
-	upd.Message = &struct {
-		Chat struct {
-			ID   int64  `json:"id"`
-			Type string `json:"type"`
-		} `json:"chat"`
-		From struct {
-			ID int64 `json:"id"`
-		} `json:"from"`
-		Text string `json:"text"`
-	}{Text: "/ask hello"}
-	upd.Message.Chat.ID = 100
-	upd.Message.Chat.Type = "private"
-	upd.Message.From.ID = 100
+	var upd Update
+	_ = json.Unmarshal([]byte(`{"update_id":2,"message":{"chat":{"id":100,"type":"private"},"from":{"id":100},"text":"/ask hello"}}`), &upd)
 	if err := adapter.HandleUpdate(context.Background(), upd); err != nil {
 		t.Fatalf("HandleUpdate failed: %v", err)
 	}

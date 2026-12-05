@@ -1,0 +1,110 @@
+{
+  "default_notify": [
+    {
+      "platform": "discord",
+      "recipient": "111111111111111111"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "price-gpu-target",
+      "name": "GPU Price Watch",
+      "type": "price",
+      "schedule": "0 */4 * * *",
+      "enabled": false,
+      "collector": "http",
+      "use_local_ai": true,
+      "price": {
+        "product_name": "RTX 4070 Super 12GB",
+        "url": "https://example.com/api/products/rtx-4070-super",
+        "currency": "BRL",
+        "target_price": 3800.00,
+        "min_drop_percent": 8.0,
+        "notify_on_restock": true,
+        "price_json_path": "offers.price",
+        "stock_json_path": "offers.in_stock"
+      }
+    },
+    {
+      "id": "jobs-backend-radar",
+      "name": "Backend & Go Jobs Radar",
+      "type": "jobs",
+      "schedule": "0 */6 * * *",
+      "enabled": true,
+      "collector": "http",
+      "use_local_ai": true,
+      "jobs": {
+        "stack_profile": "Go / Golang, Backend, Distributed Systems, Docker, Kubernetes, Linux",
+        "include_keywords": ["golang", "go ", "backend", "kubernetes", "docker"],
+        "exclude_keywords": ["unpaid", "intern"],
+        "remote_only": true,
+        "max_items": 8,
+        "sources": [
+          {
+            "name": "Remotive Software Dev",
+            "url": "https://remotive.com/api/remote-jobs?category=software-dev&limit=30",
+            "format": "json",
+            "items_path": "jobs",
+            "title_path": "title",
+            "company_path": "company_name",
+            "url_path": "url",
+            "location_path": "candidate_required_location",
+            "summary_path": "description"
+          }
+        ]
+      }
+    },
+    {
+      "id": "github-radar-core",
+      "name": "GitHub Releases & Security Radar",
+      "type": "github",
+      "schedule": "0 */3 * * *",
+      "enabled": true,
+      "collector": "http",
+      "use_local_ai": true,
+      "github": {
+        "repos": [
+          "AetherCore-Works/aegys-bot",
+          "ollama/ollama"
+        ],
+        "watch_releases": true,
+        "watch_prs": false,
+        "watch_issues": false,
+        "watch_advisories": true,
+        "advisory_ecosystems": ["go"],
+        "advisory_min_severity": "high",
+        "max_items_per_repo": 5
+      }
+    },
+    {
+      "id": "morning-briefing",
+      "name": "Aegys Morning Briefing",
+      "type": "briefing",
+      "schedule": "@morning",
+      "enabled": true,
+      "collector": "http",
+      "use_local_ai": true,
+      "briefing": {
+        "title": "Aegys Morning Briefing",
+        "language": "pt-BR",
+        "include_sentinel_logs": true,
+        "digest_window_hours": 24,
+        "max_items_per_source": 5,
+        "sources": [
+          {
+            "name": "Hacker News Frontpage",
+            "url": "https://hnrss.org/frontpage",
+            "format": "rss",
+            "max_items": 5
+          },
+          {
+            "name": "Go Blog",
+            "url": "https://go.dev/blog/feed.atom",
+            "format": "atom",
+            "max_items": 3
+          }
+        ]
+      }
+    }
+  ]
+}

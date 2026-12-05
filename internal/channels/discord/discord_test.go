@@ -133,6 +133,106 @@ func TestDiscordInteractionUnauthorizedEphemeral(t *testing.T) {
 	}
 }
 
+func TestFormatWatchSubcommands(t *testing.T) {
+	priceCmd := formatInteractionCommand("watch", []interactionOption{{
+		Name: "price",
+		Type: 1,
+		Options: []interactionOption{
+			{Name: "produto", Type: 3, Value: "RTX 4070 Super"},
+			{Name: "preco_max", Type: 10, Value: 3800},
+			{Name: "excluir", Type: 3, Value: "usado,capinha"},
+		},
+	}})
+	if priceCmd != `/watch price "RTX 4070 Super" 3800 exclude:usado,capinha` {
+		t.Fatalf("unexpected price subcommand: %q", priceCmd)
+	}
+
+	jobCmd := formatInteractionCommand("watch", []interactionOption{{
+		Name: "job",
+		Type: 1,
+		Options: []interactionOption{
+			{Name: "nome", Type: 3, Value: "Backend Go"},
+			{Name: "stack", Type: 3, Value: "go,docker"},
+			{Name: "topicos", Type: 3, Value: "pleno,pj"},
+			{Name: "remoto", Type: 5, Value: true},
+		},
+	}})
+	if jobCmd != `/watch job "Backend Go" go,docker topics:pleno,pj remote` {
+		t.Fatalf("unexpected job subcommand: %q", jobCmd)
+	}
+
+	srcCmd := formatInteractionCommand("watch", []interactionOption{{
+		Name: "source_add",
+		Type: 1,
+		Options: []interactionOption{
+			{Name: "plataforma", Type: 3, Value: "whatsapp"},
+			{Name: "id_ou_canal", Type: 3, Value: "120363000000000000@g.us"},
+			{Name: "nome", Type: 3, Value: "Empregos TI"},
+			{Name: "foco", Type: 3, Value: "job"},
+		},
+	}})
+	if srcCmd != `/watch source add whatsapp 120363000000000000@g.us "Empregos TI" focus:job` {
+		t.Fatalf("unexpected source_add subcommand: %q", srcCmd)
+	}
+}
+
+func TestDiscordGuildMentionChatbot(t *testing.T) {
+	var mu sync.Mutex
+	var sentContent string
+	var gotRefID string
+	var gotTyping bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/typing") {
+			mu.Lock()
+			gotTyping = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var body struct {
+			Content          string `json:"content"`
+			MessageReference *struct {
+				MessageID string `json:"message_id"`
+			} `json:"message_reference"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		sentContent = body.Content
+		if body.MessageReference != nil {
+			gotRefID = body.MessageReference.MessageID
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	guard := rbac.New([]string{"discord:u-admin"}, nil, true)
+	guard.SetAllowGroupMentions(true)
+	rt := router.New("Aegys", guard, &fakeOutboxBackend{Mock: backend.NewMock()}, nil)
+	adapter := NewAdapter("test-tok", "bot-999", "", rt)
+	adapter.APIBase = srv.URL
+
+	// Casual non-mention in guild must be ignored
+	casual := json.RawMessage(`{"id":"m-1","channel_id":"c-1","guild_id":"g-1","content":"fala galera","author":{"id":"u-admin","bot":false}}`)
+	adapter.handleMessageCreate(context.Background(), casual)
+	mu.Lock()
+	c1 := sentContent
+	mu.Unlock()
+	if c1 != "" {
+		t.Fatalf("expected casual guild message to be ignored, got %q", c1)
+	}
+
+	// Mentioning the bot in guild triggers chatbot reply with stripped prompt and message_reference
+	mention := json.RawMessage(`{"id":"m-2","channel_id":"c-1","guild_id":"g-1","content":"<@!bot-999> qual o status?","mentions":[{"id":"bot-999"}],"author":{"id":"u-admin","bot":false}}`)
+	adapter.handleMessageCreate(context.Background(), mention)
+	mu.Lock()
+	typing, ref, content := gotTyping, gotRefID, sentContent
+	mu.Unlock()
+	if !typing || ref != "m-2" || !strings.Contains(content, "qual o status?") || strings.Contains(content, "bot-999") {
+		t.Fatalf("unexpected mention chatbot reply: typing=%v ref=%q content=%q", typing, ref, content)
+	}
+}
+
 type fakeOutboxBackend struct {
 	*backend.Mock
 }
@@ -172,6 +272,7 @@ func TestDiscordSendChannelFileAndOutboxDelivery(t *testing.T) {
 	defer srv.Close()
 
 	guard := rbac.New([]string{"discord:u-admin"}, nil, true)
+	guard.SetAllowGroupMentions(true)
 	rt := router.New("Aegys", guard, &fakeOutboxBackend{Mock: backend.NewMock()}, nil)
 	adapter := NewAdapter("test-tok", "app-1", "", rt)
 	adapter.APIBase = srv.URL
@@ -234,5 +335,68 @@ func TestDiscordComponentsAndButtonInteraction(t *testing.T) {
 	adapter.handleInteractionCreate(context.Background(), btnRaw)
 	if !strings.Contains(editedContent, "online") {
 		t.Fatalf("expected /ping response from button custom_id, got %q", editedContent)
+	}
+}
+
+func TestDiscordChannelSendAndGuildLookup(t *testing.T) {
+	var sentToChannel string
+	var sentText string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/channels/c-99/messages":
+			sentToChannel = "c-99"
+			var body struct {
+				Content string `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sentText = body.Content
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/users/@me/guilds":
+			_ = json.NewEncoder(w).Encode([]GuildInfo{{ID: "g-1", Name: "Central Aegys"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/guilds/g-1/channels":
+			_ = json.NewEncoder(w).Encode([]ChannelInfo{{ID: "c-42", Name: "ofertas", Type: 5}})
+		case r.Method == http.MethodGet && r.URL.Path == "/channels/c-42/messages":
+			_, _ = w.Write([]byte(`[
+				{"id":"m-self","channel_id":"c-42","content":"ignored own msg","author":{"id":"bot-1","username":"Aegys","bot":true}},
+				{"id":"m-promo","channel_id":"c-42","content":"","embeds":[{"title":"RTX 4070","fields":[{"name":"Preco","value":"R$ 3.699"}],"url":"https://loja.example/gpu"}],"author":{"id":"other-bot","username":"PromoBot","bot":true}}
+			]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter("test-tok", "bot-1", "", nil)
+	adapter.APIBase = srv.URL
+
+	if err := adapter.Send(context.Background(), "channel:c-99", "Oferta encontrada"); err != nil {
+		t.Fatalf("channel Send failed: %v", err)
+	}
+	if sentToChannel != "c-99" || sentText != "Oferta encontrada" {
+		t.Fatalf("unexpected channel delivery: chan=%q text=%q", sentToChannel, sentText)
+	}
+
+	guilds, err := adapter.ListGuilds(context.Background())
+	if err != nil || len(guilds) != 1 || guilds[0].Name != "Central Aegys" {
+		t.Fatalf("ListGuilds unexpected: guilds=%+v err=%v", guilds, err)
+	}
+	chans, err := adapter.ListGuildChannels(context.Background(), "g-1")
+	if err != nil || len(chans) != 1 || chans[0].ID != "c-42" {
+		t.Fatalf("ListGuildChannels unexpected: chans=%+v err=%v", chans, err)
+	}
+	msgs, err := adapter.FetchChannelMessages(context.Background(), "c-42", 20)
+	if err != nil || len(msgs) != 1 || !strings.Contains(msgs[0].Text, "R$ 3.699") {
+		t.Fatalf("FetchChannelMessages unexpected: msgs=%+v err=%v", msgs, err)
+	}
+
+	// Verify OnObserve captures promo bot embed fields while ignoring Aegys itself
+	var observed []string
+	adapter.OnObserve = func(_ context.Context, chID, author, msgID, text string) {
+		observed = append(observed, chID+"|"+author+"|"+text)
+	}
+	adapter.handleMessageCreate(context.Background(), json.RawMessage(`{"id":"m-1","channel_id":"c-42","guild_id":"g-1","content":"own","author":{"id":"bot-1","username":"Aegys","bot":true}}`))
+	adapter.handleMessageCreate(context.Background(), json.RawMessage(`{"id":"m-2","channel_id":"c-42","guild_id":"g-1","content":"","embeds":[{"title":"RTX 4070","fields":[{"name":"Valor","value":"R$ 3.599"}]}],"author":{"id":"other-bot","username":"PromoBot","bot":true}}`))
+	if len(observed) != 1 || !strings.Contains(observed[0], "R$ 3.599") {
+		t.Fatalf("expected 1 observed promo embed message, got %+v", observed)
 	}
 }

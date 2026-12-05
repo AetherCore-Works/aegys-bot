@@ -29,17 +29,21 @@ func (r Role) String() string {
 
 // Guard evaluates inbound sender permissions across channels.
 type Guard struct {
-	admins  map[string]struct{}
-	users   map[string]struct{}
-	dmOnly  bool
+	admins             map[string]struct{}
+	users              map[string]struct{}
+	dmOnly             bool
+	allowGroupMentions bool
 }
 
 // New builds an RBAC Guard from platform-scoped ("discord:123") or plain ("123") IDs.
+// When dmOnly is true, allowGroupMentions defaults to false (secure-by-default); callers must
+// explicitly opt in via SetAllowGroupMentions(true) to allow @mention commands in groups/servers.
 func New(adminIDs, allowedIDs []string, dmOnly bool) *Guard {
 	g := &Guard{
-		admins: make(map[string]struct{}, len(adminIDs)),
-		users:  make(map[string]struct{}, len(allowedIDs)),
-		dmOnly: dmOnly,
+		admins:             make(map[string]struct{}, len(adminIDs)),
+		users:              make(map[string]struct{}, len(allowedIDs)),
+		dmOnly:             dmOnly,
+		allowGroupMentions: !dmOnly,
 	}
 	for _, id := range adminIDs {
 		if norm := normalizeEntry(id); norm != "" {
@@ -54,13 +58,27 @@ func New(adminIDs, allowedIDs []string, dmOnly bool) *Guard {
 	return g
 }
 
+// SetAllowGroupMentions controls whether authorized users can invoke the bot via @mention
+// or slash commands in servers/groups even when DMOnly is true.
+func (g *Guard) SetAllowGroupMentions(allow bool) {
+	if g != nil {
+		g.allowGroupMentions = allow
+	}
+}
+
 // RoleFor resolves the effective Role for a sender on a given platform.
 // If DMOnly is enabled and isDM is false, RoleDenied is always returned.
 func (g *Guard) RoleFor(platform, userID string, isDM bool) Role {
+	return g.RoleForMessage(platform, userID, isDM, false)
+}
+
+// RoleForMessage resolves the effective Role, permitting authorized users who explicitly
+// @mention or invoke the bot in servers/groups when AllowGroupMentions is enabled.
+func (g *Guard) RoleForMessage(platform, userID string, isDM, mentioned bool) Role {
 	if g == nil {
 		return RoleDenied
 	}
-	if g.dmOnly && !isDM {
+	if g.dmOnly && !isDM && !(g.allowGroupMentions && mentioned) {
 		return RoleDenied
 	}
 
@@ -70,20 +88,47 @@ func (g *Guard) RoleFor(platform, userID string, isDM bool) Role {
 		return RoleDenied
 	}
 
-	scoped := p + ":" + u
-	if _, ok := g.admins[scoped]; ok {
-		return RoleAdmin
+	candidates := []string{u}
+	if p == "whatsapp" {
+		if alt := whatsappBRAlt(u); alt != "" {
+			candidates = append(candidates, alt)
+		}
 	}
-	if _, ok := g.admins[u]; ok {
-		return RoleAdmin
+
+	for _, cand := range candidates {
+		scoped := p + ":" + cand
+		if _, ok := g.admins[scoped]; ok {
+			return RoleAdmin
+		}
+		if _, ok := g.admins[cand]; ok {
+			return RoleAdmin
+		}
 	}
-	if _, ok := g.users[scoped]; ok {
-		return RoleUser
-	}
-	if _, ok := g.users[u]; ok {
-		return RoleUser
+	for _, cand := range candidates {
+		scoped := p + ":" + cand
+		if _, ok := g.users[scoped]; ok {
+			return RoleUser
+		}
+		if _, ok := g.users[cand]; ok {
+			return RoleUser
+		}
 	}
 	return RoleDenied
+}
+
+// whatsappBRAlt returns the alternate 12/13-digit Brazilian mobile representation
+// (WhatsApp JIDs sometimes omit the 9th digit after country+DDD, e.g. 550099990000 vs 5500999990000).
+func whatsappBRAlt(digits string) string {
+	if !strings.HasPrefix(digits, "55") {
+		return ""
+	}
+	if len(digits) == 13 && digits[4] == '9' {
+		return digits[:4] + digits[5:]
+	}
+	if len(digits) == 12 {
+		return digits[:4] + "9" + digits[4:]
+	}
+	return ""
 }
 
 // CanExecute reports whether role meets the minimum required tier.

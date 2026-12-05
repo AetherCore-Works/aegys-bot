@@ -15,6 +15,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/mock"
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
+	"github.com/AetherCore-Works/aegys-bot/internal/evolution"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
@@ -317,5 +318,73 @@ func TestGitHubWebhookEndpoint(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || len(mockCh.History) != 1 || !strings.Contains(mockCh.History[0].Text, "PR #12 opened") {
 		t.Fatalf("unexpected github webhook result: code=%d history=%+v", rec.Code, mockCh.History)
+	}
+}
+
+func TestEvolutionRESTEndpoints(t *testing.T) {
+	cfg := config.Settings{
+		BotName:         "Aegys",
+		APISecret:       "evo-secret",
+		AIBackend:       "mock",
+		EnableEvolution: true,
+	}
+	guard := rbac.New([]string{"mock:admin"}, nil, true)
+	rt := router.New(cfg.BotName, guard, backend.NewMock(), nil)
+	reg := channels.NewRegistry()
+	reg.Register(mock.NewAdapter())
+
+	evoEng, err := evolution.NewEngine(evolution.EngineOptions{
+		Registry:         reg,
+		MinPromptRepeats: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	rt.SetEvolution(evoEng)
+	_, _ = evoEng.RecordFeedback("mock", "admin", "c1", "", "Prefiro respostas sempre curtas")
+
+	srv := &Server{Cfg: cfg, Router: rt, Registry: reg, Evolution: evoEng}
+	mux := srv.Routes()
+
+	// Unauthenticated request returns 401
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/evolution/report", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", rec.Code)
+	}
+
+	// Trigger consolidation via POST /api/v1/evolution/consolidate
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/evolution/consolidate", strings.NewReader(`{"notify":false}`))
+	req.Header.Set("Authorization", "Bearer evo-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on consolidate, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var consResp struct {
+		OK           bool                 `json:"ok"`
+		NewProposals []evolution.Proposal `json:"new_proposals"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&consResp); err != nil || !consResp.OK || len(consResp.NewProposals) != 1 {
+		t.Fatalf("unexpected consolidate response: %+v err=%v", consResp, err)
+	}
+
+	// Approve proposal via POST /api/v1/evolution/proposals/{id}/approve
+	propID := consResp.NewProposals[0].ID
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/evolution/proposals/"+propID+"/approve", nil)
+	req.Header.Set("Authorization", "Bearer evo-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "approved") {
+		t.Fatalf("expected 200 on proposal approve, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Verify report reflects 0 pending, 1 approved
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/evolution/report", nil)
+	req.Header.Set("Authorization", "Bearer evo-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"approved_count":1`) {
+		t.Fatalf("unexpected evolution report: %d %s", rec.Code, rec.Body.String())
 	}
 }

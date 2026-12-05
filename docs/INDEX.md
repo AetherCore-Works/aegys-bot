@@ -8,6 +8,7 @@
 - [README.md](../README.md): Project overview, architecture diagram, quickstart (`--dev-cli`), Docker Compose setup, and HTTP API table.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): Development setup, extension points, privacy/no-secrets rules, PR workflow, and local sandboxing (`ai-jail` + `compose.sandbox.yaml`).
 - [sentinel.md](sentinel.md): Sentinel scheduled monitoring pipelines, passive Watchlist radar (`/watch`, natural language, `/dashboard`), REST API, security guardrails, and Docker/Playwright notes.
+- [evolution.md](evolution.md): Self-Improving Evolution Loop operational guide (`/evolution`, `/feedback`, env vars, MCP `ai-memory` tools, REST API, and 1-click approval flow).
 - [PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md): PR template capturing circumstances, changes, trade-offs, and verification commands.
 
 ## Architecture Decision Records (ADRs)
@@ -19,6 +20,7 @@
 - [0004-async-sse-outbox-and-hitl-confirmations.md](adr/0004-async-sse-outbox-and-hitl-confirmations.md): Async 202 + SSE streaming, safe `outbox_files` attachment delivery, and 5-minute requester-bound HITL confirmations.
 - [0005-outbound-notify-and-webhook-security.md](adr/0005-outbound-notify-and-webhook-security.md): Outbound-only `/api/v1/notify` separation, per-webhook secret/HMAC verification, and bounded request bodies.
 - [0006-sentinel-monitoring-and-watchlist.md](adr/0006-sentinel-monitoring-and-watchlist.md): Optional in-process Sentinel scheduler, passive multi-channel Watchlist radar, shared `internal/ollama` worker, and SSRF/script/RBAC guardrails.
+- [0007-self-improving-evolution-loop.md](adr/0007-self-improving-evolution-loop.md): Optional self-improving evolution loop with shared `internal/ollama` worker, schema-compliant MCP `ai-memory` client, and 1-click HITL approvals.
 
 ## Configuration & Sandboxing
 

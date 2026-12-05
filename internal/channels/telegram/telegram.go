@@ -196,6 +196,14 @@ func (a *Adapter) SendFile(ctx context.Context, recipient string, file channels.
 	return nil
 }
 
+func (a *Adapter) SendWithButtons(ctx context.Context, recipient, text string, buttons []channels.ActionButton) error {
+	rb := make([]router.ActionButton, 0, len(buttons))
+	for _, b := range buttons {
+		rb = append(rb, router.ActionButton{Label: b.Label, Command: b.Command, Row: b.Row})
+	}
+	return a.sendWithButtons(ctx, recipient, 0, text, rb)
+}
+
 func (a *Adapter) sendWithButtons(ctx context.Context, chatID string, replyToMsgID int64, text string, buttons []router.ActionButton) error {
 	if a.Token == "" {
 		return fmt.Errorf("TELEGRAM_BOT_TOKEN not configured")

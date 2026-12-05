@@ -20,6 +20,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
 	"github.com/AetherCore-Works/aegys-bot/internal/devhub"
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
+	"github.com/AetherCore-Works/aegys-bot/internal/evolution"
 	"github.com/AetherCore-Works/aegys-bot/internal/homeassistant"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
@@ -90,6 +91,13 @@ func main() {
 	defer stop()
 
 	if *devCLI {
+		if cfg.EnableEvolution {
+			if evoEng, err := initEvolution(cfg, nil); err != nil {
+				log.Printf("[evolution] init warning in dev-cli: %v", err)
+			} else if evoEng != nil {
+				rt.SetEvolution(evoEng)
+			}
+		}
 		if cfg.EnableSentinel {
 			if eng, err := initSentinel(cfg, aiBackend, nil, nil, nil); err != nil {
 				log.Printf("[sentinel] init warning in dev-cli: %v", err)
@@ -149,6 +157,17 @@ func main() {
 		log.Println("[aegys] discord channel enabled (gateway v10)")
 	}
 
+	var evoEngine *evolution.Engine
+	if cfg.EnableEvolution {
+		var err error
+		evoEngine, err = initEvolution(cfg, registry)
+		if err != nil {
+			log.Fatalf("[aegys] evolution loop init failed: %v", err)
+		}
+		rt.SetEvolution(evoEngine)
+		go evoEngine.Start(ctx)
+	}
+
 	var sentinelEngine *sentinel.Engine
 	if cfg.EnableSentinel {
 		var err error
@@ -184,12 +203,13 @@ func main() {
 	}
 
 	srv := &server.Server{
-		Cfg:      cfg,
-		Router:   rt,
-		Registry: registry,
-		Sentinel: sentinelEngine,
-		WhatsApp: waAdapter,
-		Telegram: tgAdapter,
+		Cfg:       cfg,
+		Router:    rt,
+		Registry:  registry,
+		Sentinel:  sentinelEngine,
+		Evolution: evoEngine,
+		WhatsApp:  waAdapter,
+		Telegram:  tgAdapter,
 	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
@@ -211,6 +231,26 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+}
+
+func initEvolution(cfg config.Settings, registry *channels.Registry) (*evolution.Engine, error) {
+	store, err := evolution.NewStateStore(cfg.EvolutionStateFile)
+	if err != nil {
+		return nil, err
+	}
+	var aiMem evolution.AIMemoryClient
+	if cfg.EvolutionAIMemoryURL != "" {
+		aiMem = evolution.NewMCPMemoryClient(cfg.EvolutionAIMemoryURL, cfg.EvolutionAIMemoryToken)
+	}
+	return evolution.NewEngine(evolution.EngineOptions{
+		State:            store,
+		Worker:           evolution.NewOllamaWorker(cfg.EvolutionOllamaURL, cfg.EvolutionOllamaModel),
+		AIMemory:         aiMem,
+		Registry:         registry,
+		NotifyTargets:    evolution.ParseNotifyTargets(cfg.EvolutionNotifyTargets),
+		ConsolidateHour:  cfg.EvolutionConsolidateHour,
+		MinPromptRepeats: cfg.EvolutionMinPromptRepeats,
+	})
 }
 
 func initSentinel(cfg config.Settings, aiBackend backend.AIBackend, registry *channels.Registry, waAdapter *whatsapp.Adapter, dcAdapter *discord.Adapter) (*sentinel.Engine, error) {

@@ -64,6 +64,8 @@ flowchart LR
   - Contributors can clone and test RBAC, commands, and channel formatting in seconds with zero API keys or external servers.
 - **Sentinel & Watchlist (`ENABLE_SENTINEL=true`):**
   - Built-in cron scheduler (`price`, `jobs`, `github`, `briefing`) with local `ollama-worker` summarization, passive multi-channel Watchlist (`/watch`, natural language, and embedded `/dashboard` Web UI), and SSRF-protected HTTP collection. See [docs/sentinel.md](docs/sentinel.md) for architecture, commands, security notes, and Docker/Playwright limitations.
+- **Self-Improving Evolution Loop (`ENABLE_EVOLUTION=true`):**
+  - Captures command usage, failures, repeated AI prompts, and explicit `/feedback` corrections; runs off-peak nightly consolidation via the shared local `ollama-worker` + optional MCP `ai-memory` (`memory_consolidate`, `memory_auto_improve`, `memory_write_page`) and sends 1-click approval buttons in chat (`/evolution`). See [docs/evolution.md](docs/evolution.md) for commands, environment variables, REST endpoints, and approval workflow.
 
 ---
 
@@ -130,6 +132,9 @@ curl http://127.0.0.1:8090/healthz
 | `DELETE` | `/api/v1/sentinel/jobs/{id}` | `Bearer <AEGYS_API_SECRET>` | Remove a dynamically created Sentinel pipeline |
 | `POST` | `/api/v1/sentinel/run/{id}` | `Bearer <AEGYS_API_SECRET>` | Trigger a Sentinel pipeline on demand |
 | `GET` | `/api/v1/sentinel/briefing` | `Bearer <AEGYS_API_SECRET>` | Fetch latest consolidated Morning Briefing (`?refresh=true` to regenerate) |
+| `GET` | `/api/v1/evolution/report` | `Bearer <AEGYS_API_SECRET>` | Fetch telemetry summary, active learned rules/commands, and evolution proposals |
+| `POST` | `/api/v1/evolution/consolidate` | `Bearer <AEGYS_API_SECRET>` | Trigger an off-peak consolidation cycle (`ollama-worker` + MCP `ai-memory`) |
+| `POST` | `/api/v1/evolution/proposals/{id}/{action}` | `Bearer <AEGYS_API_SECRET>` | Approve or reject an evolution proposal (`action`: `approve` \| `reject`) |
 | `POST` | `/webhooks/whatsapp` | `X-Webhook-Secret` or `Authorization: Bearer` (optional) | Inbound WhatsApp webhook for Evolution API v2 or generic driver |
 | `POST` | `/webhooks/telegram` | `X-Telegram-Bot-Api-Secret-Token` | Inbound Telegram webhook (when `TELEGRAM_MODE=webhook`) |
 | `POST` | `/webhooks/github` | `X-Hub-Signature-256` (optional) | Inbound GitHub DevHub webhook (when `ENABLE_DEVHUB=true`) |

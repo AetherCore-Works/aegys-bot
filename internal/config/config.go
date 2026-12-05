@@ -91,6 +91,17 @@ type Settings struct {
 	SentinelPlaywrightScript  string
 	SentinelTickSeconds       int
 	GitHubToken               string
+
+	// Optional Self-Improving Evolution Loop (Telemetry + ai-memory MCP + local ollama-worker)
+	EnableEvolution           bool
+	EvolutionStateFile        string
+	EvolutionNotifyTargets    string
+	EvolutionOllamaURL        string
+	EvolutionOllamaModel      string
+	EvolutionAIMemoryURL      string
+	EvolutionAIMemoryToken    string
+	EvolutionConsolidateHour  int
+	EvolutionMinPromptRepeats int
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -102,6 +113,14 @@ func Load(dotenvPath string) Settings {
 	port, err := strconv.Atoi(envOr("AEGYS_PORT", "8090"))
 	if err != nil || port <= 0 {
 		port = 8090
+	}
+	consolidateHour, err := strconv.Atoi(envOr("EVOLUTION_CONSOLIDATE_HOUR", "3"))
+	if err != nil || consolidateHour < 0 || consolidateHour > 23 {
+		consolidateHour = 3
+	}
+	minPromptRepeats, err := strconv.Atoi(envOr("EVOLUTION_MIN_PROMPT_REPEATS", "3"))
+	if err != nil || minPromptRepeats < 2 {
+		minPromptRepeats = 3
 	}
 	sentinelTick, err := strconv.Atoi(envOr("SENTINEL_TICK_SECONDS", "30"))
 	if err != nil || sentinelTick <= 0 {
@@ -184,6 +203,16 @@ func Load(dotenvPath string) Settings {
 		SentinelPlaywrightScript:  envOr("SENTINEL_PLAYWRIGHT_SCRIPT", "scripts/sentinel-playwright.mjs"),
 		SentinelTickSeconds:       sentinelTick,
 		GitHubToken:               strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+
+		EnableEvolution:           boolEnv("ENABLE_EVOLUTION", false),
+		EvolutionStateFile:        envOr("EVOLUTION_STATE_FILE", "data/evolution-state.json"),
+		EvolutionNotifyTargets:    strings.TrimSpace(os.Getenv("EVOLUTION_NOTIFY_TARGETS")),
+		EvolutionOllamaURL:        strings.TrimRight(envOr("EVOLUTION_OLLAMA_URL", ollamaURL), "/"),
+		EvolutionOllamaModel:      envOr("EVOLUTION_OLLAMA_MODEL", ollamaModel),
+		EvolutionAIMemoryURL:      strings.TrimSpace(os.Getenv("EVOLUTION_AI_MEMORY_URL")),
+		EvolutionAIMemoryToken:    strings.TrimSpace(os.Getenv("EVOLUTION_AI_MEMORY_TOKEN")),
+		EvolutionConsolidateHour:  consolidateHour,
+		EvolutionMinPromptRepeats: minPromptRepeats,
 	}
 }
 

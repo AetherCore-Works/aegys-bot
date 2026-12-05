@@ -37,6 +37,7 @@ docker compose -f compose.sandbox.yaml up --build
 - `internal/disbox/` — Disbox REST client for Fast-Path media/queue commands.
 - `internal/ollama/` — Shared local Ollama HTTP worker client for zero-cloud-cost background inference.
 - `internal/sentinel/` — Optional scheduled monitoring engine (`price`, `jobs`, `github`, `briefing`), SSRF-guarded collectors, and passive multi-channel Watchlist radar.
+- `internal/evolution/` — Optional self-improving evolution loop (telemetry capture, off-peak consolidation via `internal/ollama` + MCP `ai-memory`, and 1-click chat proposals).
 - `scripts/` — Deployment helpers (`deploy-rpi.sh`) and host-side optional Playwright helper (`sentinel-playwright.mjs`).
 - `docs/` — Documentation index (`docs/INDEX.md`) and Architecture Decision Records (`docs/adr/`).
 

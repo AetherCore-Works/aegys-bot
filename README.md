@@ -17,13 +17,14 @@ flowchart LR
 
   subgraph Core["Aegys Core (Go)"]
     RBAC["RBAC Guard (Admin / User / DM-Only)"]
-    RT["Hybrid Router (Fast-Path vs AI-Path)"]
-    FMT["Channel Formatter & Chunker"]
-    API["Outbound Notify API (/api/v1/notify)"]
+    RT["Hybrid Router (Fast-Path vs AI-Path + SessionStore)"]
+    UTCP["UTCP 2-Stage Runtime (Admin AI-Path)"]
+    FMT["Channel Formatter, Chunker & Outbox"]
+    API["Outbound Notify & Webhooks API"]
   end
 
   subgraph Backends
-    AGY["AGY Mobile Gateway"]
+    AGY["AGY Mobile Gateway (202 SSE)"]
     OL["Ollama (Local LLM)"]
     OA["OpenAI-Compatible API"]
     MB["Mock Backend (Dev)"]
@@ -34,11 +35,12 @@ flowchart LR
   WA --> RBAC
   MK --> RBAC
   RBAC --> RT
-  RT -->|"Fast-Path (/ping, /status, /tasks, /wol)"| FMT
-  RT -->|"AI-Path (/ask, custom commands, free text)"| AGY
-  RT --> OL
-  RT --> OA
-  RT --> MB
+  RT -->|"Fast-Path (/ping, /status, /tasks, /wol, /gh, /fila..)"| FMT
+  RT -->|"AI-Path (/ask, custom commands, free text)"| UTCP
+  UTCP --> AGY
+  UTCP --> OL
+  UTCP --> OA
+  UTCP --> MB
   API --> FMT
 ```
 
@@ -47,15 +49,16 @@ flowchart LR
 ## Key Features
 
 - **Multi-Channel Native Support:**
-  - **Discord:** Gateway WebSocket v10 client with automatic slash command sync (`/ping`, `/status`, `/tasks`, `/wol`, `/reset`, `/ask`) and DM/channel chunking.
-  - **Telegram:** Supports both zero-config **long-polling** and production **webhooks**, plus Inline Keyboards for task execution.
+  - **Discord:** Gateway WebSocket v10 client with automatic slash command sync (`/ping`, `/status`, `/cockpit`, `/tasks`, `/outbox`, `/newtask`, `/wol`, `/reset`, `/ask`) and DM/channel chunking.
+  - **Telegram:** Supports both zero-config **long-polling** and production **webhooks**, plus Inline Keyboards for task execution and HITL confirmation.
   - **WhatsApp (Provider Abstraction):** Ships with an **Evolution API v2** driver (default instance `aegys`) and a **Generic Webhook** driver so contributors can plug in Cloud API proxies or WPPConnect without touching the core.
-- **Hybrid Routing (`Fast-Path` vs `AI-Path`):**
-  - Deterministic system commands execute in milliseconds at zero LLM token cost.
-  - Free-text prompts, `/ask`, and declarative custom commands (`config/commands.example.json`) route to your chosen AI backend (`agy-gateway`, `ollama`, `openai`, or `mock`).
+- **Hybrid Routing (`Fast-Path` vs `AI-Path`) + `SessionStore`:**
+  - Deterministic system, DevHub (`/gh`), and Disbox (`/fila`, `/historico`, `/dl`, `/buscar`) commands execute in milliseconds at zero LLM token cost; `/wol` uses an in-memory HITL confirmation card (`/confirm <id>` / `/cancel <id>`, 5-min TTL, requester-only).
+  - Free-text prompts, `/ask`, and declarative custom commands (`config/commands.example.json`) route to your chosen AI backend (`agy-gateway` with 202 SSE streaming, `ollama`, `openai`, or `mock`) with atomic JSON `SessionStore` persistence and `outbox_files` attachment delivery.
+  - **UTCP 2-Stage Progressive Discovery:** Admin `AI-Path` prompts can inspect and invoke external tool manuals (`config/utcp-*.json`) on demand without bloating baseline prompts.
 - **2-Tier RBAC + Outbound Notify API:**
-  - `ADMIN_USER_IDS`: Full access (`/status`, `/tasks`, `/run`, `/wol`, `/evolution`, AI).
-  - `ALLOWED_USER_IDS`: Safe commands (`/ping`, `/whoami`, `/reset`, `/feedback`) and AI chat.
+  - `ADMIN_USER_IDS`: Full access (`/status`, `/cockpit`, `/tasks`, `/outbox`, `/run`, `/toggle`, `/tasklog`, `/newtask`, `/wol`, `/confirm`, `/cancel`, `/evolution`, `/gh`, `/fila`, `/historico`, `/dl`, `/buscar`, `/utcp`, AI).
+  - `ALLOWED_USER_IDS`: Safe commands (`/help`, `/ping`, `/whoami`, `/reset`, `/feedback`, `/ask`) and AI chat.
   - `POST /api/v1/notify`: Authenticated outbound notification endpoint for scripts, homelab monitors, and CI pipelines — recipients receive alerts without gaining inbound command access.
 - **Zero-Token Developer Sandbox (`--dev-cli`):**
   - Contributors can clone and test RBAC, commands, and channel formatting in seconds with zero API keys or external servers.
@@ -110,16 +113,17 @@ curl http://127.0.0.1:8090/healthz
 | Method | Path | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/healthz` | None | Health status, active AI backend, and enabled channels |
-| `POST` | `/api/v1/notify` | `Bearer <AEGYS_API_SECRET>` | Send outbound notifications (`platform`, `recipient`, `text`) |
-| `POST` | `/webhooks/whatsapp` | `X-Webhook-Secret` (optional) | Inbound WhatsApp webhook for Evolution API v2 or generic driver |
+| `POST` | `/api/v1/notify` | `Bearer <AEGYS_API_SECRET>` | Send outbound notifications (`platform`, `recipient`, `text`, optional `outbox_files`) |
+| `POST` | `/webhooks/whatsapp` | `X-Webhook-Secret` or `Authorization: Bearer` (optional) | Inbound WhatsApp webhook for Evolution API v2 or generic driver |
 | `POST` | `/webhooks/telegram` | `X-Telegram-Bot-Api-Secret-Token` | Inbound Telegram webhook (when `TELEGRAM_MODE=webhook`) |
+| `POST` | `/webhooks/github` | `X-Hub-Signature-256` (optional) | Inbound GitHub DevHub webhook (when `ENABLE_DEVHUB=true`) |
 | `POST` | `/api/v1/dev/simulate` | Enabled when `ENABLE_MOCK=true` | Simulate inbound messages and inspect formatted channel output |
 
 ---
 
 ## Contributing
 
-We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on adding new channel adapters, WhatsApp providers, AI backends, or Fast-Path commands.
+We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on adding new channel adapters, WhatsApp providers, AI backends, or Fast-Path commands, [docs/INDEX.md](docs/INDEX.md) for architecture notes and ADRs, and [AGENTS.md](AGENTS.md) for AI coding agent conventions.
 
 ## License
 

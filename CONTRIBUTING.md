@@ -17,6 +17,16 @@ go test -race ./...
 go run ./cmd/aegys --dev-cli
 ```
 
+### Running the tests without a local Go install
+
+Docker with Compose v2 is the only requirement.
+
+```bash
+docker compose -f compose.test.yaml run --rm test
+```
+
+This runs `go test -race -cover ./...` in the official `golang:1.26` image, the same command CI runs, and works the same from PowerShell, cmd, Git Bash, Linux and macOS shells.
+
 ## Project Layout & Docs
 
 See the authoritative **Repository Map** in [AGENTS.md](AGENTS.md) and the full documentation/ADR catalog in [docs/INDEX.md](docs/INDEX.md).

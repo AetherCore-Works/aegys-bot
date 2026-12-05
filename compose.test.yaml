@@ -1,0 +1,20 @@
+# Runs the Go test suite in Docker for contributors without a local Go install.
+# Usage: docker compose -f compose.test.yaml run --rm test
+name: aegys-bot-test
+
+services:
+  test:
+    image: golang:1.26
+    working_dir: /src
+    volumes:
+      - .:/src
+      - go-mod-cache:/go/pkg/mod
+      - go-build-cache:/root/.cache/go-build
+    environment:
+      - CGO_ENABLED=1
+      - GOFLAGS=-buildvcs=false
+    command: go test -race -cover ./...
+
+volumes:
+  go-mod-cache:
+  go-build-cache:

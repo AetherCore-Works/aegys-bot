@@ -151,7 +151,7 @@ func (m *MCPMemoryClient) AutoImprove(ctx context.Context, params AutoImprovePar
 }
 
 // WritePage persists an approved rule, preference, or operational note into the ai-memory wiki
-// via the `memory_write_page` MCP tool (`path`, `body`, optional `workspace`, `project`, `kind`, `expires_at`).
+// via the `memory_write_page` MCP tool (`path`, `body`, optional `workspace`, `project`, `tags`, `expires_at`).
 func (m *MCPMemoryClient) WritePage(ctx context.Context, params WritePageParams) error {
 	if !m.Configured() {
 		return nil
@@ -180,7 +180,7 @@ func (m *MCPMemoryClient) WritePage(ctx context.Context, params WritePageParams)
 		if len(kind) > 64 {
 			kind = kind[:64]
 		}
-		args["kind"] = kind
+		args["tags"] = []string{kind}
 	}
 	if exp := strings.TrimSpace(params.ExpiresAt); exp != "" {
 		args["expires_at"] = exp

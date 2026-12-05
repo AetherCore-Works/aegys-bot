@@ -104,7 +104,7 @@ func TestConsolidationWithOllamaWorkerAndMCPAIMemory(t *testing.T) {
 			}
 			for k := range req.Params.Arguments {
 				switch k {
-				case "workspace", "project", "path", "body", "kind", "expires_at":
+				case "workspace", "project", "path", "body", "tags", "expires_at":
 				default:
 					w.WriteHeader(http.StatusBadRequest)
 					return

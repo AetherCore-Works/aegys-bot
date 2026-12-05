@@ -14,6 +14,7 @@ WORKDIR /app
 
 COPY --from=builder /out/aegys /usr/local/bin/aegys
 COPY --chown=aegys:aegys config/commands.example.json /app/config/commands.example.json
+COPY --chown=aegys:aegys config/utcp-*.json /app/config/
 
 EXPOSE 8090
 ENTRYPOINT ["aegys"]

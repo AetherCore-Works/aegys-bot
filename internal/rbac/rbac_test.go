@@ -18,6 +18,10 @@ func TestGuardRolesAndDMOnly(t *testing.T) {
 	if got := g.RoleFor("whatsapp", "+55 (00) 99999-0000@s.whatsapp.net", true); got != RoleAdmin {
 		t.Fatalf("expected RoleAdmin for normalized whatsapp JID, got %v", got)
 	}
+	// Brazilian 12-digit JID (omitting 9th digit) must match 13-digit configured admin number
+	if got := g.RoleFor("whatsapp", "550099990000@s.whatsapp.net", true); got != RoleAdmin {
+		t.Fatalf("expected RoleAdmin for BR 12-digit whatsapp JID variant, got %v", got)
+	}
 	if got := g.RoleFor("telegram", "222222222", true); got != RoleUser {
 		t.Fatalf("expected RoleUser for scoped telegram user, got %v", got)
 	}
@@ -29,5 +33,16 @@ func TestGuardRolesAndDMOnly(t *testing.T) {
 	}
 	if !CanExecute(RoleAdmin, RoleUser) {
 		t.Fatal("RoleAdmin must satisfy RoleUser requirement")
+	}
+	// Group @mention is allowed for authorized users by default, still denied for strangers
+	if got := g.RoleForMessage("discord", "111111111111111111", false, true); got != RoleAdmin {
+		t.Fatalf("expected RoleAdmin for mentioned admin in group, got %v", got)
+	}
+	if got := g.RoleForMessage("discord", "999999999999999999", false, true); got != RoleDenied {
+		t.Fatalf("expected RoleDenied for stranger even when mentioning bot, got %v", got)
+	}
+	g.SetAllowGroupMentions(false)
+	if got := g.RoleForMessage("discord", "111111111111111111", false, true); got != RoleDenied {
+		t.Fatalf("expected RoleDenied when AllowGroupMentions=false, got %v", got)
 	}
 }

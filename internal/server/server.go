@@ -14,17 +14,19 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/whatsapp"
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
 	"github.com/AetherCore-Works/aegys-bot/internal/devhub"
+	"github.com/AetherCore-Works/aegys-bot/internal/evolution"
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 )
 
-// Server exposes health, inbound webhooks, outbound notification API, and dev simulator endpoints.
+// Server exposes health, inbound webhooks, outbound notification API, evolution API, and dev simulator endpoints.
 type Server struct {
-	Cfg      config.Settings
-	Router   *router.Router
-	Registry *channels.Registry
-	WhatsApp *whatsapp.Adapter
-	Telegram *telegram.Adapter
+	Cfg       config.Settings
+	Router    *router.Router
+	Registry  *channels.Registry
+	Evolution *evolution.Engine
+	WhatsApp  *whatsapp.Adapter
+	Telegram  *telegram.Adapter
 }
 
 func (s *Server) Routes() *http.ServeMux {
@@ -32,10 +34,11 @@ func (s *Server) Routes() *http.ServeMux {
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"bot":        s.Cfg.BotName,
-			"ai_backend": s.Cfg.AIBackend,
-			"channels":   s.Registry.EnabledPlatforms(),
+			"ok":                true,
+			"bot":               s.Cfg.BotName,
+			"ai_backend":        s.Cfg.AIBackend,
+			"channels":          s.Registry.EnabledPlatforms(),
+			"evolution_enabled": s.Evolution != nil,
 		})
 	})
 
@@ -215,6 +218,74 @@ func (s *Server) Routes() *http.ServeMux {
 			sent++
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "event": notif.Event, "sent": sent})
+	})
+
+	// Self-Improving Evolution Loop API (authenticated via AEGYS_API_SECRET)
+	mux.HandleFunc("GET /api/v1/evolution/report", func(w http.ResponseWriter, r *http.Request) {
+		if !verifyBearer(r.Header.Get("Authorization"), s.Cfg.APISecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing bearer token"})
+			return
+		}
+		if s.Evolution == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "evolution loop is disabled (set ENABLE_EVOLUTION=true)"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"report": s.Evolution.Report(r.Context()),
+		})
+	})
+
+	mux.HandleFunc("POST /api/v1/evolution/consolidate", func(w http.ResponseWriter, r *http.Request) {
+		if !verifyBearer(r.Header.Get("Authorization"), s.Cfg.APISecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing bearer token"})
+			return
+		}
+		if s.Evolution == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "evolution loop is disabled (set ENABLE_EVOLUTION=true)"})
+			return
+		}
+		var body struct {
+			Notify bool `json:"notify"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+		run, added, err := s.Evolution.Consolidate(r.Context(), body.Notify)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error(), "run": run})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"run":           run,
+			"new_proposals": added,
+		})
+	})
+
+	mux.HandleFunc("POST /api/v1/evolution/proposals/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		if !verifyBearer(r.Header.Get("Authorization"), s.Cfg.APISecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing bearer token"})
+			return
+		}
+		if s.Evolution == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "evolution loop is disabled (set ENABLE_EVOLUTION=true)"})
+			return
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		action := strings.ToLower(strings.TrimSpace(r.PathValue("action")))
+		if id == "" || (action != "approve" && action != "reject") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid proposal id and action (approve|reject) are required"})
+			return
+		}
+		msg, found, err := s.Evolution.DecideProposal(r.Context(), id, action == "approve")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "proposal not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 	})
 
 	// Local Developer Simulator (active only when ENABLE_MOCK=true)

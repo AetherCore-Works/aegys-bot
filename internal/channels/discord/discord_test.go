@@ -236,3 +236,34 @@ func TestDiscordComponentsAndButtonInteraction(t *testing.T) {
 		t.Fatalf("expected /ping response from button custom_id, got %q", editedContent)
 	}
 }
+
+func TestDiscordSendWithButtonsDM(t *testing.T) {
+	var sentComps int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/@me/channels":
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "dm-evo-1"})
+		case "/channels/dm-evo-1/messages":
+			var body struct {
+				Components []map[string]any `json:"components"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sentComps = len(body.Components)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter("test-tok", "app-1", "", nil)
+	adapter.APIBase = srv.URL
+
+	err := adapter.SendWithButtons(context.Background(), "111111111111111111", "Evolution Report", []channels.ActionButton{
+		{Label: "✅ Aprovar", Command: "/evolution approve evo-1", Row: 1},
+		{Label: "❌ Rejeitar", Command: "/evolution reject evo-1", Row: 1},
+	})
+	if err != nil || sentComps != 1 {
+		t.Fatalf("expected 1 component row on SendWithButtons DM, got err=%v comps=%d", err, sentComps)
+	}
+}

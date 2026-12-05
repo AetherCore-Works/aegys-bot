@@ -590,3 +590,51 @@ func TestRouterHomeAssistantCommand(t *testing.T) {
 		t.Fatalf("unexpected /casa status response: %+v", res)
 	}
 }
+
+type outboxMockAI struct{}
+
+func (outboxMockAI) Name() string { return "outbox-mock" }
+func (outboxMockAI) Health(context.Context) (string, error) {
+	return "ok", nil
+}
+func (outboxMockAI) Ask(context.Context, backend.AskRequest) (backend.AskResponse, error) {
+	return backend.AskResponse{
+		Reply:       "done",
+		OutboxFiles: []string{"chart.png"},
+	}, nil
+}
+
+func TestHandleAI_UTCPPropagatesOutboxFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "utcp-demo.json"), []byte(`{
+		"utcp_version": "0.1.0",
+		"name": "demo",
+		"description": "Demo manual",
+		"base_url": "http://127.0.0.1:1",
+		"tools": [
+			{"name": "demo.ping", "description": "Ping demo endpoint", "method": "GET", "path": "/ping"}
+		]
+	}`), 0o600); err != nil {
+		t.Fatalf("write manual: %v", err)
+	}
+
+	reg, err := utcp.LoadDir(dir)
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, outboxMockAI{}, nil)
+	r.SetUTCP(reg)
+
+	res := r.Handle(context.Background(), InboundMessage{
+		Platform: "mock",
+		UserID:   "admin",
+		ChatID:   "c-utcp-outbox",
+		Text:     "generate report",
+		IsDM:     true,
+	})
+	if res.Text != "done" || len(res.OutboxFiles) != 1 || res.OutboxFiles[0] != "chart.png" {
+		t.Fatalf("expected OutboxFiles=[chart.png], got %+v", res)
+	}
+}

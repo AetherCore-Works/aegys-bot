@@ -601,6 +601,8 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 	}
 
 	convID := r.getSession(msg.Platform, msg.ChatID)
+	var outboxFiles []string
+	seenOutbox := make(map[string]struct{})
 	askOnce := func(c context.Context, p string) (string, error) {
 		res, err := r.ai.Ask(c, backend.AskRequest{
 			Platform:       msg.Platform,
@@ -616,11 +618,16 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 			convID = res.ConversationID
 			r.setSession(msg.Platform, msg.ChatID, res.ConversationID)
 		}
+		for _, f := range res.OutboxFiles {
+			if _, ok := seenOutbox[f]; !ok {
+				seenOutbox[f] = struct{}{}
+				outboxFiles = append(outboxFiles, f)
+			}
+		}
 		return res.Reply, nil
 	}
 
 	var reply string
-	var outboxFiles []string
 	if reg := r.getUTCP(); reg != nil && reg.ActiveToolCount() > 0 && rbac.CanExecute(role, rbac.RoleAdmin) {
 		var err error
 		reply, err = reg.RunProgressiveLoop(ctx, effectivePrompt, askOnce, 4)

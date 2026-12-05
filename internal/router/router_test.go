@@ -13,6 +13,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/homeassistant"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
+	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
 	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
 
@@ -122,6 +123,114 @@ func TestRouterEvolutionAndFeedback(t *testing.T) {
 	appEvo := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/evolution approve prop-7", IsDM: true})
 	if appEvo.Path != "fast" || !strings.Contains(appEvo.Text, "approved") || evo.lastApproved == nil || !*evo.lastApproved {
 		t.Fatalf("unexpected /evolution approve: %+v", appEvo)
+	}
+}
+
+type fakeSentinelController struct {
+	lastRunID     string
+	lastRunNotify bool
+	lastRefresh   bool
+}
+
+func (f *fakeSentinelController) ListJobs() []sentinel.JobStatus {
+	return []sentinel.JobStatus{
+		{ID: "price-gpu", Name: "GPU Watch", Type: sentinel.TypePrice, Schedule: "0 */4 * * *", Enabled: true, LastStatus: "quiet"},
+	}
+}
+
+func (f *fakeSentinelController) RunJob(_ context.Context, jobID string, notify bool) (sentinel.RunResult, error) {
+	f.lastRunID = jobID
+	f.lastRunNotify = notify
+	return sentinel.RunResult{JobID: jobID, Summary: "## Price Alert: GPU Watch", ShouldNotify: true}, nil
+}
+
+func (f *fakeSentinelController) LatestBriefing(_ context.Context, refresh bool) (sentinel.BriefingSnapshot, error) {
+	f.lastRefresh = refresh
+	return sentinel.BriefingSnapshot{Text: "## Aegys Morning Briefing\n- Top story"}, nil
+}
+
+func (f *fakeSentinelController) Health(_ context.Context) (string, error) {
+	return "sentinel active (1/1 jobs enabled, worker=ollama-worker:qwen3:8b)", nil
+}
+
+func TestRouterSentinelCommandsAndRBAC(t *testing.T) {
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, backend.NewMock(), nil)
+	fs := &fakeSentinelController{}
+	r.SetSentinel(fs)
+	ctx := context.Background()
+
+	// Standard user is blocked from /sentinel
+	denied := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/sentinel", IsDM: true})
+	if denied.Path != "denied" {
+		t.Fatalf("expected /sentinel denied for standard user, got %+v", denied)
+	}
+
+	// Admin lists Sentinel pipelines with action buttons
+	listRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/sentinel", IsDM: true})
+	if listRes.Path != "fast" || !strings.Contains(listRes.Text, "price-gpu") || len(listRes.Buttons) != 1 {
+		t.Fatalf("unexpected /sentinel list response: %+v", listRes)
+	}
+
+	// Admin runs a pipeline on demand
+	runRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/sentinel run price-gpu notify", IsDM: true})
+	if runRes.Path != "fast" || fs.lastRunID != "price-gpu" || !fs.lastRunNotify || !strings.Contains(runRes.Text, "Price Alert") {
+		t.Fatalf("unexpected /sentinel run response: %+v", runRes)
+	}
+
+	// Admin fetches Morning Briefing with refresh
+	brRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/sentinel briefing now", IsDM: true})
+	if brRes.Path != "fast" || !fs.lastRefresh || !strings.Contains(brRes.Text, "Morning Briefing") {
+		t.Fatalf("unexpected /sentinel briefing response: %+v", brRes)
+	}
+
+	// /status includes Sentinel health line
+	stRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/status", IsDM: true})
+	if !strings.Contains(stRes.Text, "sentinel active") {
+		t.Fatalf("expected /status to include Sentinel health, got: %s", stRes.Text)
+	}
+}
+
+func TestRouterWatchCommandsAndRBAC(t *testing.T) {
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, backend.NewMock(), nil)
+	eng, err := sentinel.NewEngine(sentinel.EngineOptions{Summarizer: sentinel.NoopSummarizer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetSentinel(eng)
+	ctx := context.Background()
+
+	// Non-admin denied
+	denied := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "user", ChatID: "c1", Text: "/watch", IsDM: true})
+	if denied.Path != "denied" {
+		t.Fatalf("expected /watch denied for user, got %+v", denied)
+	}
+
+	// Add price watch, job watch, and source
+	pRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: `/watch price "RTX 4070 Super" 3800 exclude:usado,capinha`, IsDM: true})
+	if pRes.Path != "fast" || !strings.Contains(pRes.Text, "price-rtx-4070-super") {
+		t.Fatalf("unexpected /watch price response: %+v", pRes)
+	}
+
+	jRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: `/watch job "Dev Go" go,golang,docker remote`, IsDM: true})
+	if jRes.Path != "fast" || !strings.Contains(jRes.Text, "job-dev-go") {
+		t.Fatalf("unexpected /watch job response: %+v", jRes)
+	}
+
+	sRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: `/watch source add whatsapp 120363000000000000@g.us "Empregos TI"`, IsDM: true})
+	if sRes.Path != "fast" || !strings.Contains(sRes.Text, "whatsapp:120363000000000000") {
+		t.Fatalf("unexpected /watch source add response: %+v", sRes)
+	}
+
+	lRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/watch list", IsDM: true})
+	if !strings.Contains(lRes.Text, "RTX 4070 Super") || !strings.Contains(lRes.Text, "Dev Go") || !strings.Contains(lRes.Text, "Empregos TI") {
+		t.Fatalf("unexpected /watch list response: %+v", lRes)
+	}
+
+	dRes := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/watch del price-rtx-4070-super", IsDM: true})
+	if !strings.Contains(dRes.Text, "removed") {
+		t.Fatalf("unexpected /watch del response: %+v", dRes)
 	}
 }
 
@@ -479,5 +588,53 @@ func TestRouterHomeAssistantCommand(t *testing.T) {
 	}
 	if res := r.Handle(ctx, InboundMessage{Platform: "mock", UserID: "admin", ChatID: "c2", Text: "/casa status luz do quarto", IsDM: true}); res.Path != "fast" || !strings.Contains(res.Text, "**on**") {
 		t.Fatalf("unexpected /casa status response: %+v", res)
+	}
+}
+
+type outboxMockAI struct{}
+
+func (outboxMockAI) Name() string { return "outbox-mock" }
+func (outboxMockAI) Health(context.Context) (string, error) {
+	return "ok", nil
+}
+func (outboxMockAI) Ask(context.Context, backend.AskRequest) (backend.AskResponse, error) {
+	return backend.AskResponse{
+		Reply:       "done",
+		OutboxFiles: []string{"chart.png"},
+	}, nil
+}
+
+func TestHandleAI_UTCPPropagatesOutboxFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "utcp-demo.json"), []byte(`{
+		"utcp_version": "0.1.0",
+		"name": "demo",
+		"description": "Demo manual",
+		"base_url": "http://127.0.0.1:1",
+		"tools": [
+			{"name": "demo.ping", "description": "Ping demo endpoint", "method": "GET", "path": "/ping"}
+		]
+	}`), 0o600); err != nil {
+		t.Fatalf("write manual: %v", err)
+	}
+
+	reg, err := utcp.LoadDir(dir)
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+
+	guard := rbac.New([]string{"mock:admin"}, []string{"mock:user"}, true)
+	r := New("Aegys", guard, outboxMockAI{}, nil)
+	r.SetUTCP(reg)
+
+	res := r.Handle(context.Background(), InboundMessage{
+		Platform: "mock",
+		UserID:   "admin",
+		ChatID:   "c-utcp-outbox",
+		Text:     "generate report",
+		IsDM:     true,
+	})
+	if res.Text != "done" || len(res.OutboxFiles) != 1 || res.OutboxFiles[0] != "chart.png" {
+		t.Fatalf("expected OutboxFiles=[chart.png], got %+v", res)
 	}
 }

@@ -19,8 +19,32 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/disbox"
 	"github.com/AetherCore-Works/aegys-bot/internal/homeassistant"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
+	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
 	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
 )
+
+// SentinelController exposes scheduled Sentinel monitoring pipelines to Fast-Path commands.
+type SentinelController interface {
+	ListJobs() []sentinel.JobStatus
+	RunJob(ctx context.Context, jobID string, notify bool) (sentinel.RunResult, error)
+	LatestBriefing(ctx context.Context, refresh bool) (sentinel.BriefingSnapshot, error)
+	Health(ctx context.Context) (string, error)
+}
+
+// WatchController is an optional Sentinel extension for interactive Watchlist & passive group radar management.
+type WatchController interface {
+	AddWatchPrice(name string, maxPrice float64, currency string, keywords, exclude []string) (sentinel.WatchRule, error)
+	AddWatchJob(name string, keywords, exclude []string, remoteOnly bool) (sentinel.WatchRule, error)
+	AddWatchJobWithTopics(name string, keywords, topics, exclude []string, remoteOnly bool) (sentinel.WatchRule, error)
+	RemoveWatchRule(id string) (bool, error)
+	ListWatchRules() []sentinel.WatchRule
+	AddWatchSource(platform, target, name string) (sentinel.WatchSource, error)
+	AddWatchSourceWithFocus(platform, target, name, focus string) (sentinel.WatchSource, error)
+	RemoveWatchSource(id string) (bool, error)
+	ListWatchSources() []sentinel.WatchSource
+	ListWhatsAppGroups(ctx context.Context) ([]sentinel.WatchedGroup, error)
+	ScanWatchSources(ctx context.Context, notify bool) ([]sentinel.WatchMatch, int, error)
+}
 
 // DisboxClient abstracts the optional Disbox REST integration for Fast-Path commands.
 type DisboxClient interface {
@@ -32,11 +56,13 @@ type DisboxClient interface {
 
 // InboundMessage is the channel-agnostic message envelope passed to the Hybrid Router.
 type InboundMessage struct {
-	Platform string
-	UserID   string
-	ChatID   string
-	Text     string
-	IsDM     bool
+	Platform  string
+	UserID    string
+	ChatID    string
+	GuildID   string
+	Text      string
+	IsDM      bool
+	Mentioned bool
 }
 
 // ActionButton describes an optional interactive button rendered by Telegram/Discord adapters.
@@ -78,6 +104,7 @@ type Router struct {
 	startedAt time.Time
 	guard     *rbac.Guard
 	ai        backend.AIBackend
+	sentinel  SentinelController
 	custom    map[string]CustomCommand
 
 	mu       sync.RWMutex
@@ -86,9 +113,10 @@ type Router struct {
 	store    *SessionStore
 	devhub   DevHubClient
 	disbox   DisboxClient
-	utcp     *utcp.Registry
-	haClient *homeassistant.Client
-	haCat    *homeassistant.Catalog
+	utcp      *utcp.Registry
+	haClient  *homeassistant.Client
+	haCat     *homeassistant.Catalog
+	evolution EvolutionController
 }
 
 // SetHomeAssistant attaches an optional Home Assistant client and entity catalog for /casa and /ha.
@@ -117,6 +145,11 @@ func (r *Router) SetDisbox(c DisboxClient) {
 	r.mu.Lock()
 	r.disbox = c
 	r.mu.Unlock()
+}
+
+// SetSentinel attaches an optional Sentinel intelligent monitoring engine to the Router.
+func (r *Router) SetSentinel(s SentinelController) {
+	r.sentinel = s
 }
 
 // SetUTCP attaches an optional generic UTCP registry for Fast-Path /utcp and AI-Path progressive discovery.
@@ -161,7 +194,7 @@ func New(botName string, guard *rbac.Guard, ai backend.AIBackend, custom []Custo
 
 // Handle evaluates RBAC, dispatches Fast-Path deterministic commands, or routes AI-Path prompts.
 func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
-	role := r.guard.RoleFor(msg.Platform, msg.UserID, msg.IsDM)
+	role := r.guard.RoleForMessage(msg.Platform, msg.UserID, msg.IsDM, msg.Mentioned)
 	if role == rbac.RoleDenied {
 		return Response{
 			Allowed: false,
@@ -173,6 +206,9 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 
 	text := strings.TrimSpace(msg.Text)
 	if text == "" {
+		if msg.Mentioned {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Oi! Sou o **%s**. Mande sua pergunta marcando meu nome ou digite `/help` para ver os comandos.", r.botName)}
+		}
 		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Send a message or `/help` to list available commands."}
 	}
 
@@ -186,96 +222,122 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 		}
 		arg := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
 
-		switch cmd {
-		case "/start", "/help":
-			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: r.helpText(role)}
-		case "/ping":
-			uptime := time.Since(r.startedAt).Round(time.Second)
-			return Response{
-				Allowed: true,
-				Path:    "fast",
-				Role:    role.String(),
-				Text:    fmt.Sprintf("**%s** is online (uptime: `%s`, backend: `%s`).", r.botName, uptime, r.ai.Name()),
-			}
-		case "/whoami":
-			return Response{
-				Allowed: true,
-				Path:    "fast",
-				Role:    role.String(),
-				Text:    fmt.Sprintf("Platform: `%s`\nUser ID: `%s`\nRole: `%s`\nDM: `%v`", msg.Platform, msg.UserID, role.String(), msg.IsDM),
-			}
-		case "/reset", "/new":
-			r.resetSession(msg.Platform, msg.ChatID)
-			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Conversation context reset. Your next message starts a fresh session."}
-		case "/status":
-			return r.handleStatus(ctx, role)
-		case "/tasks":
-			return r.handleTasks(ctx, role)
-		case "/run":
-			return r.handleRunTask(ctx, role, arg)
-		case "/toggle":
-			return r.handleToggleTask(ctx, role, arg)
-		case "/tasklog":
-			return r.handleTaskLog(ctx, role, arg)
-		case "/newtask":
-			return r.handleNewTask(ctx, role, arg)
-		case "/wol":
-			return r.handleWakeHost(ctx, msg, role)
-		case "/confirm":
-			return r.handleConfirm(ctx, msg, role, arg)
-		case "/cancel":
-			return r.handleCancel(msg, role, arg)
-		case "/feedback":
-			return r.handleFeedback(ctx, msg, role, arg)
-		case "/evolution":
-			return r.handleEvolution(ctx, role, arg)
-		case "/outbox":
-			return r.handleOutbox(ctx, role, arg)
-		case "/cockpit":
-			return r.handleCockpit(ctx, role)
-		case "/gh":
-			return r.handleDevHub(ctx, role, arg)
-		case "/fila":
-			return r.handleDisboxQueue(ctx, role)
-		case "/historico":
-			return r.handleDisboxHistory(ctx, role, arg)
-		case "/dl":
-			return r.handleDisboxAddTorrent(ctx, role, arg)
-		case "/buscar":
-			return r.handleDisboxSearch(ctx, role, arg)
-		case "/utcp":
-			return r.handleUTCP(ctx, role, arg)
-		case "/casa", "/ha":
-			return r.handleHomeAssistant(ctx, msg, role, arg)
-		case "/ask":
-			if arg == "" {
-				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
-			}
-			return r.handleAI(ctx, msg, role, arg)
-		default:
-			if customCmd, ok := r.custom[cmd]; ok {
-				if customCmd.AdminOnly && !rbac.CanExecute(role, rbac.RoleAdmin) {
-					return r.adminRequired(role, cmd)
-				}
-				prompt := strings.ReplaceAll(customCmd.PromptTemplate, "{{input}}", arg)
-				return r.handleAI(ctx, msg, role, strings.TrimSpace(prompt))
-			}
-			return Response{
-				Allowed: true,
-				Path:    "fast",
-				Role:    role.String(),
-				Text:    fmt.Sprintf("Unknown command `%s`. Type `/help` to view available commands.", cmd),
-			}
+		started := time.Now()
+		res := r.dispatchCommand(ctx, msg, role, cmd, arg)
+		if evo := r.getEvolution(); evo != nil && cmd != "/feedback" && cmd != "/evolution" && cmd != "/ask" {
+			evo.RecordCommand(msg.Platform, msg.UserID, cmd, time.Since(started), detectResponseFailure(res))
 		}
+		return res
+	}
+
+	// Check natural-language watch/monitor requests on Discord (e.g. "no servidor X no chat Y procure por Z pelo preco 3800 me informe aqui")
+	if resp, handled := r.tryHandleNaturalWatch(ctx, msg, role, text); handled {
+		return resp
 	}
 
 	// Free text routes directly to AI-Path
 	return r.handleAI(ctx, msg, role, text)
 }
 
+func (r *Router) dispatchCommand(ctx context.Context, msg InboundMessage, role rbac.Role, cmd, arg string) Response {
+	switch cmd {
+	case "/start", "/help":
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: r.helpText(role)}
+	case "/ping":
+		uptime := time.Since(r.startedAt).Round(time.Second)
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("**%s** is online (uptime: `%s`, backend: `%s`).", r.botName, uptime, r.ai.Name()),
+		}
+	case "/whoami":
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("Platform: `%s`\nUser ID: `%s`\nRole: `%s`\nDM: `%v`", msg.Platform, msg.UserID, role.String(), msg.IsDM),
+		}
+	case "/reset", "/new":
+		r.resetSession(msg.Platform, msg.ChatID)
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Conversation context reset. Your next message starts a fresh session."}
+	case "/status":
+		return r.handleStatus(ctx, role)
+	case "/tasks":
+		return r.handleTasks(ctx, role)
+	case "/run":
+		return r.handleRunTask(ctx, role, arg)
+	case "/toggle":
+		return r.handleToggleTask(ctx, role, arg)
+	case "/tasklog":
+		return r.handleTaskLog(ctx, role, arg)
+	case "/newtask":
+		return r.handleNewTask(ctx, role, arg)
+	case "/wol":
+		return r.handleWakeHost(ctx, msg, role)
+	case "/confirm":
+		return r.handleConfirm(ctx, msg, role, arg)
+	case "/cancel":
+		return r.handleCancel(msg, role, arg)
+	case "/feedback":
+		return r.handleFeedback(ctx, msg, role, arg)
+	case "/evolution":
+		return r.handleEvolution(ctx, role, arg)
+	case "/sentinel":
+		return r.handleSentinel(ctx, role, arg)
+	case "/watch":
+		return r.handleWatch(ctx, role, arg)
+	case "/outbox":
+		return r.handleOutbox(ctx, role, arg)
+	case "/cockpit":
+		return r.handleCockpit(ctx, role)
+	case "/gh":
+		return r.handleDevHub(ctx, role, arg)
+	case "/fila":
+		return r.handleDisboxQueue(ctx, role)
+	case "/historico":
+		return r.handleDisboxHistory(ctx, role, arg)
+	case "/dl":
+		return r.handleDisboxAddTorrent(ctx, role, arg)
+	case "/buscar":
+		return r.handleDisboxSearch(ctx, role, arg)
+	case "/utcp":
+		return r.handleUTCP(ctx, role, arg)
+	case "/casa", "/ha":
+		return r.handleHomeAssistant(ctx, msg, role, arg)
+	case "/ask":
+		if arg == "" {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
+		}
+		return r.handleAI(ctx, msg, role, arg)
+	default:
+		if customCmd, ok := r.lookupCustomCommand(cmd); ok {
+			if customCmd.AdminOnly && !rbac.CanExecute(role, rbac.RoleAdmin) {
+				return r.adminRequired(role, cmd)
+			}
+			prompt := strings.ReplaceAll(customCmd.PromptTemplate, "{{input}}", arg)
+			return r.handleAI(ctx, msg, role, strings.TrimSpace(prompt))
+		}
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("Unknown command `%s`. Type `/help` to view available commands.", cmd),
+		}
+	}
+}
+
 func (r *Router) handleStatus(ctx context.Context, role rbac.Role) Response {
 	if !rbac.CanExecute(role, rbac.RoleAdmin) {
 		return r.adminRequired(role, "/status")
+	}
+	sentinelLine := ""
+	if r.sentinel != nil {
+		if sh, err := r.sentinel.Health(ctx); err == nil {
+			sentinelLine = "\n- **Sentinel:** " + sh
+		} else {
+			sentinelLine = fmt.Sprintf("\n- **Sentinel:** degraded — `%v`", err)
+		}
 	}
 	health, err := r.ai.Health(ctx)
 	if err != nil {
@@ -283,14 +345,14 @@ func (r *Router) handleStatus(ctx context.Context, role rbac.Role) Response {
 			Allowed: true,
 			Path:    "fast",
 			Role:    role.String(),
-			Text:    fmt.Sprintf("## %s Status\n- **Bot:** online (`%s`)\n- **Backend (`%s`):** degraded — `%v`", r.botName, time.Since(r.startedAt).Round(time.Second), r.ai.Name(), err),
+			Text:    fmt.Sprintf("## %s Status\n- **Bot:** online (`%s`)\n- **Backend (`%s`):** degraded — `%v`%s", r.botName, time.Since(r.startedAt).Round(time.Second), r.ai.Name(), err, sentinelLine),
 		}
 	}
 	return Response{
 		Allowed: true,
 		Path:    "fast",
 		Role:    role.String(),
-		Text:    fmt.Sprintf("## %s Status\n- **Bot:** online (`%s`)\n- **Backend:** %s", r.botName, time.Since(r.startedAt).Round(time.Second), health),
+		Text:    fmt.Sprintf("## %s Status\n- **Bot:** online (`%s`)\n- **Backend:** %s%s", r.botName, time.Since(r.startedAt).Round(time.Second), health, sentinelLine),
 	}
 }
 
@@ -581,7 +643,18 @@ func (r *Router) handleCancel(msg InboundMessage, role rbac.Role, arg string) Re
 }
 
 func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Role, prompt string) Response {
+	started := time.Now()
+	effectivePrompt := prompt
+	evo := r.getEvolution()
+	if evo != nil {
+		if guidance := evo.PromptGuidance(); guidance != "" {
+			effectivePrompt = guidance + "\n\nUser request:\n" + prompt
+		}
+	}
+
 	convID := r.getSession(msg.Platform, msg.ChatID)
+	var outboxFiles []string
+	seenOutbox := make(map[string]struct{})
 	askOnce := func(c context.Context, p string) (string, error) {
 		res, err := r.ai.Ask(c, backend.AskRequest{
 			Platform:       msg.Platform,
@@ -597,15 +670,23 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 			convID = res.ConversationID
 			r.setSession(msg.Platform, msg.ChatID, res.ConversationID)
 		}
+		for _, f := range res.OutboxFiles {
+			if _, ok := seenOutbox[f]; !ok {
+				seenOutbox[f] = struct{}{}
+				outboxFiles = append(outboxFiles, f)
+			}
+		}
 		return res.Reply, nil
 	}
 
 	var reply string
-	var outboxFiles []string
 	if reg := r.getUTCP(); reg != nil && reg.ActiveToolCount() > 0 && rbac.CanExecute(role, rbac.RoleAdmin) {
 		var err error
-		reply, err = reg.RunProgressiveLoop(ctx, prompt, askOnce, 4)
+		reply, err = reg.RunProgressiveLoop(ctx, effectivePrompt, askOnce, 4)
 		if err != nil {
+			if evo != nil {
+				evo.RecordAIPrompt(msg.Platform, msg.UserID, prompt, time.Since(started), err.Error())
+			}
 			return Response{Allowed: true, Path: "ai", Role: role.String(), Text: fmt.Sprintf("AI backend error: %v", err)}
 		}
 	} else {
@@ -614,9 +695,12 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 			UserID:         msg.UserID,
 			ChatID:         msg.ChatID,
 			ConversationID: convID,
-			Prompt:         prompt,
+			Prompt:         effectivePrompt,
 		})
 		if err != nil {
+			if evo != nil {
+				evo.RecordAIPrompt(msg.Platform, msg.UserID, prompt, time.Since(started), err.Error())
+			}
 			return Response{Allowed: true, Path: "ai", Role: role.String(), Text: fmt.Sprintf("AI backend error: %v", err)}
 		}
 		if res.ConversationID != "" {
@@ -624,6 +708,10 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 		}
 		reply = res.Reply
 		outboxFiles = res.OutboxFiles
+	}
+
+	if evo != nil {
+		evo.RecordAIPrompt(msg.Platform, msg.UserID, prompt, time.Since(started), "")
 	}
 
 	reply = strings.TrimSpace(reply)
@@ -1044,6 +1132,11 @@ func (r *Router) IsAllowed(platform, userID string, isDM bool) bool {
 	return r.guard.RoleFor(platform, userID, isDM) != rbac.RoleDenied
 }
 
+// IsAllowedMessage checks RBAC authorization including explicit @mention or slash-command invocations in groups.
+func (r *Router) IsAllowedMessage(platform, userID string, isDM, mentioned bool) bool {
+	return r.guard.RoleForMessage(platform, userID, isDM, mentioned) != rbac.RoleDenied
+}
+
 func (r *Router) adminRequired(role rbac.Role, cmd string) Response {
 	return Response{
 		Allowed: true,
@@ -1053,98 +1146,458 @@ func (r *Router) adminRequired(role rbac.Role, cmd string) Response {
 	}
 }
 
-func (r *Router) handleFeedback(ctx context.Context, msg InboundMessage, role rbac.Role, arg string) Response {
-	evo, ok := r.ai.(backend.EvolutionBackend)
-	if !ok {
-		return Response{
-			Allowed: true,
-			Path:    "fast",
-			Role:    role.String(),
-			Text:    fmt.Sprintf("Active backend `%s` does not support evolution feedback.", r.ai.Name()),
-		}
-	}
-	raw := strings.TrimSpace(arg)
-	if raw == "" {
-		return Response{
-			Allowed: true,
-			Path:    "fast",
-			Role:    role.String(),
-			Text:    "Usage: `/feedback up|down|<correction text>`",
-		}
-	}
-	rating := ""
-	correction := ""
-	switch strings.ToLower(raw) {
-	case "up", "+1", "👍":
-		rating = "up"
-	case "down", "-1", "👎":
-		rating = "down"
-	default:
-		correction = raw
-	}
-	convID := r.getSession(msg.Platform, msg.ChatID)
-	kind, err := evo.SubmitFeedback(ctx, convID, rating, correction)
-	if err != nil {
-		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to submit feedback: `%v`", err)}
-	}
-	return Response{
-		Allowed: true,
-		Path:    "fast",
-		Role:    role.String(),
-		Text:    fmt.Sprintf("Feedback recorded (`%s`).", kind),
-	}
-}
-
-func (r *Router) handleEvolution(ctx context.Context, role rbac.Role, arg string) Response {
+func (r *Router) handleSentinel(ctx context.Context, role rbac.Role, arg string) Response {
 	if !rbac.CanExecute(role, rbac.RoleAdmin) {
-		return r.adminRequired(role, "/evolution")
+		return r.adminRequired(role, "/sentinel")
 	}
-	evo, ok := r.ai.(backend.EvolutionBackend)
-	if !ok {
+	if r.sentinel == nil {
 		return Response{
 			Allowed: true,
 			Path:    "fast",
 			Role:    role.String(),
-			Text:    fmt.Sprintf("Active backend `%s` does not support the evolution loop.", r.ai.Name()),
+			Text:    "Sentinel monitoring is disabled. Set `ENABLE_SENTINEL=true` and configure `SENTINEL_CONFIG_FILE`.",
 		}
 	}
 
 	fields := strings.Fields(strings.TrimSpace(arg))
-	if len(fields) >= 2 {
-		sub := strings.ToLower(fields[0])
-		id := strings.TrimSpace(fields[1])
-		if sub == "approve" || sub == "reject" {
-			msg, err := evo.DecideProposal(ctx, id, sub == "approve")
-			if err != nil {
-				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Evolution action failed: `%v`", err)}
+	sub := "list"
+	if len(fields) > 0 {
+		sub = strings.ToLower(fields[0])
+	}
+
+	switch sub {
+	case "status":
+		health, err := r.sentinel.Health(ctx)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Sentinel status error: `%v`", err)}
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "## Sentinel Status\n- " + health}
+
+	case "briefing":
+		refresh := len(fields) > 1 && (strings.EqualFold(fields[1], "now") || strings.EqualFold(fields[1], "refresh"))
+		snap, err := r.sentinel.LatestBriefing(ctx, refresh)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Sentinel briefing failed: `%v`", err)}
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: snap.Text}
+
+	case "run":
+		if len(fields) < 2 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/sentinel run <job-id> [notify]`"}
+		}
+		jobID := fields[1]
+		notify := len(fields) >= 3 && strings.EqualFold(fields[2], "notify")
+		res, err := r.sentinel.RunJob(ctx, jobID, notify)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Sentinel job `%s` failed: `%v`", jobID, err)}
+		}
+		text := res.Summary
+		if len(res.DeliveredTo) > 0 {
+			text += fmt.Sprintf("\n\n_Delivered to: `%s`_", strings.Join(res.DeliveredTo, "`, `"))
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: text}
+
+	case "list":
+		jobs := r.sentinel.ListJobs()
+		if len(jobs) == 0 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "No Sentinel pipelines configured."}
+		}
+		var b strings.Builder
+		b.WriteString("## Sentinel Pipelines\n")
+		buttons := make([]ActionButton, 0, len(jobs))
+		for _, j := range jobs {
+			state := "paused"
+			if j.Enabled {
+				state = "active"
 			}
-			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: msg}
+			line := fmt.Sprintf("- `%s` [%s] — **%s** (`%s`, %s, last: `%s`)",
+				j.ID, j.Type, j.Name, j.Schedule, state, j.LastStatus)
+			if j.NextRunAt != nil {
+				line += fmt.Sprintf(" — next `%s`", j.NextRunAt.Format("15:04"))
+			}
+			b.WriteString(line + "\n")
+			buttons = append(buttons, ActionButton{
+				Label:   "Run " + j.ID,
+				Command: "/sentinel run " + j.ID,
+			})
+		}
+		b.WriteString("\nUse `/sentinel run <id>`, `/sentinel status`, or `/sentinel briefing [now]`.")
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String()), Buttons: buttons}
+
+	default:
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    "Usage: `/sentinel [list | status | run <job-id> [notify] | briefing [now]]`",
+		}
+	}
+}
+
+func (r *Router) handleWatch(ctx context.Context, role rbac.Role, arg string) Response {
+	if !rbac.CanExecute(role, rbac.RoleAdmin) {
+		return r.adminRequired(role, "/watch")
+	}
+	if r.sentinel == nil {
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    "Sentinel monitoring is disabled. Set `ENABLE_SENTINEL=true` in `.env`.",
+		}
+	}
+	w, ok := r.sentinel.(WatchController)
+	if !ok {
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    "Active Sentinel engine does not expose Watchlist management.",
 		}
 	}
 
-	report, err := evo.EvolutionReport(ctx)
-	if err != nil {
-		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to fetch evolution report: `%v`", err)}
+	tokens := splitQuotedArgs(arg)
+	sub := "list"
+	if len(tokens) > 0 {
+		sub = strings.ToLower(tokens[0])
 	}
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("## Evolution Loop (enabled: `%v`, pending: `%d`)\n", report.Enabled, report.PendingCount))
-	shown := 0
-	for _, p := range report.Proposals {
-		if !strings.EqualFold(p.Status, "pending") {
-			continue
+
+	switch sub {
+	case "list":
+		rules := w.ListWatchRules()
+		sources := w.ListWatchSources()
+		var b strings.Builder
+		b.WriteString("## Watchlist & Passive Group Radar\n")
+		if len(rules) == 0 {
+			b.WriteString("\n**Rules:** _none yet._\n")
+			b.WriteString("- Add product: `/watch price \"RTX 4070 Super\" 3800`\n")
+			b.WriteString("- Add jobs: `/watch job \"Dev Go\" go,golang,backend,docker remote`\n")
+		} else {
+			b.WriteString("\n**Watched Products & Jobs:**\n")
+			for _, rule := range rules {
+				if rule.Kind == sentinel.TypePrice {
+					line := fmt.Sprintf("- `%s` [PRICE] **%s** — max `%s %.2f`", rule.ID, rule.Name, rule.Currency, rule.MaxPrice)
+					if len(rule.ExcludeKeywords) > 0 {
+						line += fmt.Sprintf(" (exclude: `%s`)", strings.Join(rule.ExcludeKeywords, ", "))
+					}
+					b.WriteString(line + "\n")
+				} else {
+					line := fmt.Sprintf("- `%s` [JOB] **%s** — stack: `%s`", rule.ID, rule.Name, strings.Join(rule.Keywords, "`, `"))
+					if len(rule.Topics) > 0 {
+						line += fmt.Sprintf(" | topics: `%s`", strings.Join(rule.Topics, "`, `"))
+					}
+					if rule.RemoteOnly {
+						line += " *(remote only)*"
+					}
+					if len(rule.ExcludeKeywords) > 0 {
+						line += fmt.Sprintf(" (exclude: `%s`)", strings.Join(rule.ExcludeKeywords, ", "))
+					}
+					b.WriteString(line + "\n")
+				}
+			}
 		}
-		b.WriteString(fmt.Sprintf("- `%s` [%s]: %s\n", p.ID, p.Kind, p.Title))
-		shown++
-		if shown >= 10 {
-			break
+
+		if len(sources) == 0 {
+			b.WriteString("\n**Watched Groups/Channels:** _none yet._\n")
+			b.WriteString("- List WhatsApp groups: `/watch groups`\n")
+			b.WriteString("- Watch group/channel: `/watch source add whatsapp <group-jid> \"Group Name\" focus:job`\n")
+			b.WriteString("- Watch public Telegram channel: `/watch source add telegram-public @channel \"Name\" focus:price`\n")
+		} else {
+			b.WriteString("\n**Watched Groups & Channels (Silent Mode):**\n")
+			for _, s := range sources {
+				focus := s.Focus
+				if focus == "" {
+					focus = "all"
+				}
+				b.WriteString(fmt.Sprintf("- `%s` — **%s** (`%s`, focus: `%s`)\n", s.ID, s.Name, s.Platform, focus))
+			}
+		}
+		b.WriteString("\nCommands: `/watch price ...`, `/watch job ...`, `/watch groups`, `/watch source add ...`, `/watch scan`, `/watch del <id>`.")
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+
+	case "price":
+		if len(tokens) < 3 {
+			return Response{
+				Allowed: true,
+				Path:    "fast",
+				Role:    role.String(),
+				Text:    "Usage: `/watch price \"Product Name\" <max-price> [exclude:capinha,usado]`",
+			}
+		}
+		var exclude []string
+		var rest []string
+		for _, tok := range tokens[1:] {
+			lower := strings.ToLower(tok)
+			if strings.HasPrefix(lower, "exclude:") {
+				exclude = append(exclude, strings.Split(tok[len("exclude:"):], ",")...)
+				continue
+			}
+			rest = append(rest, tok)
+		}
+		if len(rest) < 2 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/watch price \"Product Name\" <max-price> [exclude:a,b]`"}
+		}
+		// Find the price token from the right so unquoted product names like `/watch price RTX 4070 3800` work smoothly.
+		priceIdx := -1
+		var maxPrice float64
+		for i := len(rest) - 1; i >= 1; i-- {
+			if p, ok := sentinel.ParsePrice(rest[i]); ok {
+				priceIdx = i
+				maxPrice = p
+				break
+			}
+		}
+		if priceIdx < 1 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Could not parse `<max-price>`. Example: `/watch price \"RTX 4070 Super\" 3800`"}
+		}
+		productName := strings.Join(rest[:priceIdx], " ")
+		rule, err := w.AddWatchPrice(productName, maxPrice, "BRL", nil, exclude)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to add price watch: `%v`", err)}
+		}
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("Price watch saved: `%s` — **%s** (`<= %s %.2f`, keywords: `%s`).", rule.ID, rule.Name, rule.Currency, rule.MaxPrice, strings.Join(rule.Keywords, "`, `")),
+		}
+
+	case "job", "jobs", "vaga", "vagas":
+		if len(tokens) < 3 {
+			return Response{
+				Allowed: true,
+				Path:    "fast",
+				Role:    role.String(),
+				Text:    "Usage: `/watch job \"Backend Go\" go,golang,backend,docker [topics:pleno,pj] [exclude:estagio,php] [remote]`",
+			}
+		}
+		var exclude []string
+		var topics []string
+		remoteOnly := false
+		var positional []string
+		for _, tok := range tokens[1:] {
+			lower := strings.ToLower(tok)
+			switch {
+			case lower == "remote" || lower == "remoto" || lower == "--remote":
+				remoteOnly = true
+			case strings.HasPrefix(lower, "exclude:"):
+				exclude = append(exclude, strings.Split(tok[len("exclude:"):], ",")...)
+			case strings.HasPrefix(lower, "topics:"):
+				topics = append(topics, strings.Split(tok[len("topics:"):], ",")...)
+			case strings.HasPrefix(lower, "topicos:"):
+				topics = append(topics, strings.Split(tok[len("topicos:"):], ",")...)
+			default:
+				positional = append(positional, tok)
+			}
+		}
+		if len(positional) < 2 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/watch job \"Name\" kw1,kw2,kw3 [topics:a,b] [exclude:a,b] [remote]`"}
+		}
+		name := positional[0]
+		kwRaw := strings.Join(positional[1:], ",")
+		keywords := strings.Split(kwRaw, ",")
+		rule, err := w.AddWatchJobWithTopics(name, keywords, topics, exclude, remoteOnly)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to add job watch: `%v`", err)}
+		}
+		extra := ""
+		if len(rule.Topics) > 0 {
+			extra = fmt.Sprintf(", topics: `%s`", strings.Join(rule.Topics, "`, `"))
+		}
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("Job watch saved: `%s` — **%s** (stack: `%s`%s, remote_only: `%v`).", rule.ID, rule.Name, strings.Join(rule.Keywords, "`, `"), extra, rule.RemoteOnly),
+		}
+
+	case "del", "rm", "remove":
+		if len(tokens) < 2 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/watch del <rule-id>`"}
+		}
+		removed, err := w.RemoveWatchRule(tokens[1])
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Remove failed: `%v`", err)}
+		}
+		if !removed {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Rule `%s` not found (use `/watch list`).", tokens[1])}
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Watch rule `%s` removed.", tokens[1])}
+
+	case "servers", "servidores":
+		nwc, ok := r.sentinel.(NaturalWatchController)
+		if !ok {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Discord server listing is unavailable."}
+		}
+		guilds, err := nwc.ListDiscordGuilds(ctx)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to list Discord servers: `%v`", err)}
+		}
+		if len(guilds) == 0 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Não estou conectado em nenhum servidor do Discord ainda."}
+		}
+		var b strings.Builder
+		b.WriteString(fmt.Sprintf("## Servidores Discord conectados (%d)\n", len(guilds)))
+		for _, g := range guilds {
+			chans, _ := nwc.ListDiscordChannels(ctx, g.ID)
+			var textChans []string
+			for _, c := range chans {
+				if c.Type == 0 || c.Type == 5 || c.Type == 11 || c.Type == 12 {
+					textChans = append(textChans, "`#"+c.Name+"`")
+				}
+				if len(textChans) >= 10 {
+					break
+				}
+			}
+			if len(textChans) > 0 {
+				b.WriteString(fmt.Sprintf("- **%s** (`%s`): %s\n", g.Name, g.ID, strings.Join(textChans, ", ")))
+			} else {
+				b.WriteString(fmt.Sprintf("- **%s** (`%s`)\n", g.Name, g.ID))
+			}
+		}
+		b.WriteString("\nVocê pode me pedir direto no chat: `no servidor <nome> no chat <canal> procure por <produto> pelo preco <valor> me informe aqui`")
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+
+	case "groups", "grupos":
+		groups, err := w.ListWhatsAppGroups(ctx)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to list WhatsApp groups: `%v`", err)}
+		}
+		if len(groups) == 0 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "No WhatsApp groups found on the connected Evolution instance."}
+		}
+		var b strings.Builder
+		b.WriteString(fmt.Sprintf("## WhatsApp Groups (%d)\n", len(groups)))
+		shown := 0
+		for _, g := range groups {
+			b.WriteString(fmt.Sprintf("- **%s** (`%s`, %d members)\n", g.Name, g.ID, g.Size))
+			shown++
+			if shown >= 25 {
+				b.WriteString(fmt.Sprintf("_...and %d more groups._\n", len(groups)-shown))
+				break
+			}
+		}
+		b.WriteString("\nTo watch a group silently: `/watch source add whatsapp <group-id> \"Group Name\"`")
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+
+	case "source", "sources", "fonte", "fontes":
+		if len(tokens) < 2 {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/watch source add <whatsapp|discord|telegram|telegram-public> <id|@channel> [\"Name\"]` or `/watch source del <id>`"}
+		}
+		action := strings.ToLower(tokens[1])
+		switch action {
+		case "add":
+			if len(tokens) < 4 {
+				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/watch source add <whatsapp|discord|telegram|telegram-public> <id|@channel> [\"Name\"] [focus:job|price|all]`"}
+			}
+			platform := tokens[2]
+			target := tokens[3]
+			focus := "all"
+			var nameParts []string
+			for _, tok := range tokens[4:] {
+				lower := strings.ToLower(tok)
+				if strings.HasPrefix(lower, "focus:") {
+					focus = tok[len("focus:"):]
+					continue
+				}
+				if strings.HasPrefix(lower, "foco:") {
+					focus = tok[len("foco:"):]
+					continue
+				}
+				nameParts = append(nameParts, tok)
+			}
+			name := strings.Join(nameParts, " ")
+			src, err := w.AddWatchSourceWithFocus(platform, target, name, focus)
+			if err != nil {
+				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to add watch source: `%v`", err)}
+			}
+			return Response{
+				Allowed: true,
+				Path:    "fast",
+				Role:    role.String(),
+				Text:    fmt.Sprintf("Watch source added (silent read-only): `%s` — **%s** (focus: `%s`).", src.ID, src.Name, src.Focus),
+			}
+		case "del", "rm", "remove":
+			if len(tokens) < 3 {
+				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/watch source del <source-id>`"}
+			}
+			removed, err := w.RemoveWatchSource(tokens[2])
+			if err != nil {
+				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to remove source: `%v`", err)}
+			}
+			if !removed {
+				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Source `%s` not found.", tokens[2])}
+			}
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Watch source `%s` removed.", tokens[2])}
+		default:
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/watch source add ...` or `/watch source del <id>`"}
+		}
+
+	case "scan", "varrer":
+		notify := len(tokens) >= 2 && strings.EqualFold(tokens[1], "notify")
+		matches, scanned, err := w.ScanWatchSources(ctx, notify)
+		if err != nil {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Watch scan failed: `%v`", err)}
+		}
+		if len(matches) == 0 {
+			return Response{
+				Allowed: true,
+				Path:    "fast",
+				Role:    role.String(),
+				Text:    fmt.Sprintf("Scanned `%d` recent messages across watched sources — no new matches.", scanned),
+			}
+		}
+		var b strings.Builder
+		b.WriteString(fmt.Sprintf("Scanned `%d` messages — **%d new match(es):**\n\n", scanned, len(matches)))
+		limit := len(matches)
+		if limit > 6 {
+			limit = 6
+		}
+		for i := 0; i < limit; i++ {
+			b.WriteString(matches[i].Summary + "\n\n")
+		}
+		if len(matches) > limit {
+			b.WriteString(fmt.Sprintf("_...and %d more matches._", len(matches)-limit))
+		}
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+
+	default:
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    "Usage: `/watch [list | price \"Product\" <max> | job \"Name\" kw1,kw2 [remote] | groups | source add ... | scan | del <id>]`",
 		}
 	}
-	if shown == 0 {
-		b.WriteString("_No pending proposals._")
-	} else {
-		b.WriteString("\nUse `/evolution approve <id>` or `/evolution reject <id>`.")
+}
+
+func splitQuotedArgs(raw string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	for _, r := range strings.TrimSpace(raw) {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+		case r == ' ' || r == '\t' || r == '\n':
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(r)
+		}
 	}
-	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 func (r *Router) helpText(role rbac.Role) string {
@@ -1166,7 +1619,9 @@ func (r *Router) helpText(role rbac.Role) string {
 		b.WriteString("- `/newtask <cron> | <prompt>` — Create a scheduled automation *(admin)*\n")
 		b.WriteString("- `/wol` — Request Wake-on-LAN (with confirmation card) *(admin)*\n")
 		b.WriteString("- `/confirm <id>` / `/cancel <id>` — Resolve pending HITL confirmations *(admin)*\n")
-		b.WriteString("- `/evolution [approve|reject <id>]` — Manage evolution proposals *(admin)*\n")
+		b.WriteString("- `/evolution [stats|consolidate|approve|reject <id>]` — Self-improvement telemetry & 1-click proposals *(admin)*\n")
+		b.WriteString("- `/sentinel [list|status|run <id>|briefing]` — Manage Sentinel scraping & briefing monitors *(admin)*\n")
+		b.WriteString("- `/watch [list|price|job|groups|servers|source|scan]` — Passive deal & job watchlist for groups/channels *(admin)*\n")
 		b.WriteString("- `/gh <pr|issue> <owner/repo> <number>` — Fetch GitHub PR/issue summary *(admin)*\n")
 		b.WriteString("- `/fila` / `/historico [n]` / `/dl <magnet>` / `/buscar <query>` — Disbox Fast-Path *(admin)*\n")
 		b.WriteString("- `/utcp [describe <tool> | call <tool> [json]]` — Inspect or run UTCP tools *(admin)*\n")
@@ -1175,15 +1630,11 @@ func (r *Router) helpText(role rbac.Role) string {
 	b.WriteString("\n**AI-Path:**\n")
 	b.WriteString("- `/ask <prompt>` or any plain text message — Route to `" + r.ai.Name() + "`\n")
 
-	if len(r.custom) > 0 {
-		names := make([]string, 0, len(r.custom))
-		for k := range r.custom {
-			names = append(names, k)
-		}
-		sort.Strings(names)
+	customList := r.snapshotCustomCommands()
+	if len(customList) > 0 {
+		sort.Slice(customList, func(i, j int) bool { return customList[i].Name < customList[j].Name })
 		b.WriteString("\n**Custom Commands:**\n")
-		for _, k := range names {
-			c := r.custom[k]
+		for _, c := range customList {
 			if c.AdminOnly && !rbac.CanExecute(role, rbac.RoleAdmin) {
 				continue
 			}

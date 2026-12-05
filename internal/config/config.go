@@ -30,9 +30,10 @@ type Settings struct {
 	OpenAIModel      string
 
 	// RBAC
-	AdminUserIDs   []string
-	AllowedUserIDs []string
-	DMOnly         bool
+	AdminUserIDs       []string
+	AllowedUserIDs     []string
+	DMOnly             bool
+	AllowGroupMentions bool
 
 	// Discord
 	EnableDiscord     bool
@@ -74,6 +75,33 @@ type Settings struct {
 	HomeAssistantURL          string
 	HomeAssistantToken        string
 	HomeAssistantEntitiesFile string
+
+	// Sentinel & Scraping (Scheduled Intelligent Monitoring)
+	EnableSentinel            bool
+	SentinelConfigFile        string
+	SentinelStateFile         string
+	SentinelNotifyTargets     string
+	SentinelAIMode            string // ollama | none | backend
+	SentinelOllamaURL         string
+	SentinelOllamaModel       string
+	SentinelAllowScripts      bool
+	SentinelAllowPrivateURLs  bool
+	SentinelAllowedScriptCmds []string
+	SentinelPlaywrightBin     string
+	SentinelPlaywrightScript  string
+	SentinelTickSeconds       int
+	GitHubToken               string
+
+	// Optional Self-Improving Evolution Loop (Telemetry + ai-memory MCP + local ollama-worker)
+	EnableEvolution           bool
+	EvolutionStateFile        string
+	EvolutionNotifyTargets    string
+	EvolutionOllamaURL        string
+	EvolutionOllamaModel      string
+	EvolutionAIMemoryURL      string
+	EvolutionAIMemoryToken    string
+	EvolutionConsolidateHour  int
+	EvolutionMinPromptRepeats int
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -86,6 +114,21 @@ func Load(dotenvPath string) Settings {
 	if err != nil || port <= 0 {
 		port = 8090
 	}
+	consolidateHour, err := strconv.Atoi(envOr("EVOLUTION_CONSOLIDATE_HOUR", "3"))
+	if err != nil || consolidateHour < 0 || consolidateHour > 23 {
+		consolidateHour = 3
+	}
+	minPromptRepeats, err := strconv.Atoi(envOr("EVOLUTION_MIN_PROMPT_REPEATS", "3"))
+	if err != nil || minPromptRepeats < 2 {
+		minPromptRepeats = 3
+	}
+	sentinelTick, err := strconv.Atoi(envOr("SENTINEL_TICK_SECONDS", "30"))
+	if err != nil || sentinelTick <= 0 {
+		sentinelTick = 30
+	}
+	ollamaURL := strings.TrimRight(envOr("OLLAMA_URL", "http://127.0.0.1:11434"), "/")
+	ollamaModel := envOr("OLLAMA_MODEL", "qwen3:8b")
+	dmOnly := boolEnv("DM_ONLY", true)
 
 	return Settings{
 		Host:             envOr("AEGYS_HOST", "127.0.0.1"),
@@ -101,15 +144,16 @@ func Load(dotenvPath string) Settings {
 		AISystemPrompt:   envOr("AI_SYSTEM_PROMPT", "You are Aegys, a concise and reliable personal operations assistant."),
 		AgyGatewayURL:    strings.TrimRight(envOr("AGY_GATEWAY_URL", "http://127.0.0.1:8088"), "/"),
 		AgyGatewaySecret: strings.TrimSpace(os.Getenv("AGY_GATEWAY_SECRET")),
-		OllamaURL:        strings.TrimRight(envOr("OLLAMA_URL", "http://127.0.0.1:11434"), "/"),
-		OllamaModel:      envOr("OLLAMA_MODEL", "qwen3:8b"),
+		OllamaURL:        ollamaURL,
+		OllamaModel:      ollamaModel,
 		OpenAIBaseURL:    strings.TrimRight(envOr("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
 		OpenAIAPIKey:     strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
 		OpenAIModel:      envOr("OPENAI_MODEL", "gpt-4o-mini"),
 
-		AdminUserIDs:   splitCSV(os.Getenv("ADMIN_USER_IDS")),
-		AllowedUserIDs: splitCSV(os.Getenv("ALLOWED_USER_IDS")),
-		DMOnly:         boolEnv("DM_ONLY", true),
+		AdminUserIDs:       splitCSV(os.Getenv("ADMIN_USER_IDS")),
+		AllowedUserIDs:     splitCSV(os.Getenv("ALLOWED_USER_IDS")),
+		DMOnly:             dmOnly,
+		AllowGroupMentions: boolEnv("ALLOW_GROUP_MENTIONS", !dmOnly),
 
 		EnableDiscord:     boolEnv("ENABLE_DISCORD", false),
 		DiscordBotToken:   strings.TrimSpace(os.Getenv("DISCORD_BOT_TOKEN")),
@@ -144,6 +188,31 @@ func Load(dotenvPath string) Settings {
 		HomeAssistantURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("HOMEASSISTANT_URL")), "/"),
 		HomeAssistantToken:        strings.TrimSpace(os.Getenv("HOMEASSISTANT_TOKEN")),
 		HomeAssistantEntitiesFile: envOr("HOMEASSISTANT_ENTITIES_FILE", "config/homeassistant.entities.example.json"),
+
+		EnableSentinel:            boolEnv("ENABLE_SENTINEL", false),
+		SentinelConfigFile:        envOr("SENTINEL_CONFIG_FILE", "config/sentinel.example.json"),
+		SentinelStateFile:         envOr("SENTINEL_STATE_FILE", "data/sentinel-state.json"),
+		SentinelNotifyTargets:     strings.TrimSpace(os.Getenv("SENTINEL_NOTIFY_TARGETS")),
+		SentinelAIMode:            strings.ToLower(envOr("SENTINEL_AI_MODE", "ollama")),
+		SentinelOllamaURL:         strings.TrimRight(envOr("SENTINEL_OLLAMA_URL", ollamaURL), "/"),
+		SentinelOllamaModel:       envOr("SENTINEL_OLLAMA_MODEL", ollamaModel),
+		SentinelAllowScripts:      boolEnv("SENTINEL_ALLOW_SCRIPTS", false),
+		SentinelAllowPrivateURLs:  boolEnv("SENTINEL_ALLOW_PRIVATE_URLS", false),
+		SentinelAllowedScriptCmds: splitCSV(os.Getenv("SENTINEL_ALLOWED_SCRIPT_COMMANDS")),
+		SentinelPlaywrightBin:     envOr("SENTINEL_PLAYWRIGHT_BIN", "node"),
+		SentinelPlaywrightScript:  envOr("SENTINEL_PLAYWRIGHT_SCRIPT", "scripts/sentinel-playwright.mjs"),
+		SentinelTickSeconds:       sentinelTick,
+		GitHubToken:               strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+
+		EnableEvolution:           boolEnv("ENABLE_EVOLUTION", false),
+		EvolutionStateFile:        envOr("EVOLUTION_STATE_FILE", "data/evolution-state.json"),
+		EvolutionNotifyTargets:    strings.TrimSpace(os.Getenv("EVOLUTION_NOTIFY_TARGETS")),
+		EvolutionOllamaURL:        strings.TrimRight(envOr("EVOLUTION_OLLAMA_URL", ollamaURL), "/"),
+		EvolutionOllamaModel:      envOr("EVOLUTION_OLLAMA_MODEL", ollamaModel),
+		EvolutionAIMemoryURL:      strings.TrimSpace(os.Getenv("EVOLUTION_AI_MEMORY_URL")),
+		EvolutionAIMemoryToken:    strings.TrimSpace(os.Getenv("EVOLUTION_AI_MEMORY_TOKEN")),
+		EvolutionConsolidateHour:  consolidateHour,
+		EvolutionMinPromptRepeats: minPromptRepeats,
 	}
 }
 

@@ -4,7 +4,7 @@ Thanks for contributing to **Aegys Bot**! This project is designed to stay clean
 
 ## Development Setup
 
-Requirements: **Go 1.24+**.
+Requirements: **Go 1.26+**.
 
 ```bash
 git clone https://github.com/AetherCore-Works/aegys-bot.git
@@ -17,16 +17,9 @@ go test -race ./...
 go run ./cmd/aegys --dev-cli
 ```
 
-## Project Layout
+## Project Layout & Docs
 
-- `cmd/aegys/` — Main entrypoint (`--dev-cli` and daemon server).
-- `internal/config/` — Environment configuration loader.
-- `internal/rbac/` — Platform-scoped Role-Based Access Control (`admin`, `user`, `denied`).
-- `internal/router/` — Hybrid router (`Fast-Path` commands vs `AI-Path` prompts) and declarative JSON commands.
-- `internal/backend/` — Pluggable AI & ops backends (`agy-gateway`, `ollama`, `openai`, `mock`).
-- `internal/channels/` — Channel adapters (`discord`, `telegram`, `whatsapp`, `mock`).
-- `internal/format/` — Per-channel Markdown formatting and line-aware chunking.
-- `internal/server/` — HTTP webhooks, `/api/v1/notify`, and dev simulator.
+See the authoritative **Repository Map** in [AGENTS.md](AGENTS.md) and the full documentation/ADR catalog in [docs/INDEX.md](docs/INDEX.md).
 
 ## How to Extend Aegys
 

@@ -26,6 +26,18 @@ type FileSender interface {
 	SendFile(ctx context.Context, recipient string, file FileAttachment) error
 }
 
+// ActionButton describes an interactive 1-click button delivered alongside an outbound message.
+type ActionButton struct {
+	Label   string `json:"label"`
+	Command string `json:"command"`
+	Row     int    `json:"row,omitempty"`
+}
+
+// ButtonSender is an optional extension implemented by channels capable of delivering interactive buttons.
+type ButtonSender interface {
+	SendWithButtons(ctx context.Context, recipient, text string, buttons []ActionButton) error
+}
+
 // Registry maps platform names to their active outbound Sender adapters.
 type Registry struct {
 	mu      sync.RWMutex
@@ -69,6 +81,24 @@ func (r *Registry) SendFile(ctx context.Context, platform, recipient string, fil
 		return fmt.Errorf("channel %q does not support file attachments", platform)
 	}
 	return fs.SendFile(ctx, recipient, file)
+}
+
+// SendWithButtons delivers an outbound message with interactive buttons when supported by the target channel,
+// falling back gracefully to plain Send on text-only channels (e.g. WhatsApp).
+func (r *Registry) SendWithButtons(ctx context.Context, platform, recipient, text string, buttons []ActionButton) error {
+	key := strings.ToLower(strings.TrimSpace(platform))
+	r.mu.RLock()
+	s, ok := r.senders[key]
+	r.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("channel %q is not enabled", platform)
+	}
+	if len(buttons) > 0 {
+		if bs, ok := s.(ButtonSender); ok {
+			return bs.SendWithButtons(ctx, recipient, text, buttons)
+		}
+	}
+	return s.Send(ctx, recipient, text)
 }
 
 func (r *Registry) EnabledPlatforms() []string {

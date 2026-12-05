@@ -18,6 +18,7 @@ rsync -az --delete \
   --exclude='.env' \
   --exclude='bin' \
   --exclude='config/commands.json' \
+  --exclude='config/commands.local.json' \
   "$REPO_DIR/" "${RPI_HOST}:${RPI_STACK_DIR}/"
 
 echo "==> [3/4] Ensuring default .env exists on ${RPI_HOST}..."

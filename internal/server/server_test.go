@@ -15,8 +15,10 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/channels"
 	"github.com/AetherCore-Works/aegys-bot/internal/channels/mock"
 	"github.com/AetherCore-Works/aegys-bot/internal/config"
+	"github.com/AetherCore-Works/aegys-bot/internal/evolution"
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
+	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
 )
 
 func TestNotifyAndDevSimulateEndpoints(t *testing.T) {
@@ -66,6 +68,158 @@ func TestNotifyAndDevSimulateEndpoints(t *testing.T) {
 	_ = json.NewDecoder(simRec.Body).Decode(&simBody)
 	if simRec.Code != http.StatusOK || simBody["path"] != "fast" || simBody["allowed"] != true {
 		t.Fatalf("unexpected simulate response: code=%d body=%+v", simRec.Code, simBody)
+	}
+}
+
+func TestSentinelAPIEndpoints(t *testing.T) {
+	newsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><rss version="2.0"><channel><item><guid>1</guid><title>Test News</title><link>https://example.com/1</link></item></channel></rss>`))
+	}))
+	defer newsSrv.Close()
+
+	reg := channels.NewRegistry()
+	mockCh := mock.NewAdapter()
+	reg.Register(mockCh)
+
+	testCol := sentinel.NewMultiCollector("", "", false)
+	testCol.AllowPrivateURLs = true
+	useAI := false
+	eng, err := sentinel.NewEngine(sentinel.EngineOptions{
+		Config: sentinel.ConfigFile{
+			DefaultNotify: []sentinel.NotifyTarget{{Platform: "mock", Recipient: "admin"}},
+			Jobs: []sentinel.JobConfig{{
+				ID:         "daily-brief",
+				Name:       "Daily Briefing",
+				Type:       sentinel.TypeBriefing,
+				Schedule:   "@morning",
+				Enabled:    true,
+				UseLocalAI: &useAI,
+				Briefing: &sentinel.BriefingConfig{
+					Title:   "Morning Briefing",
+					Sources: []sentinel.NewsSource{{Name: "Feed", URL: newsSrv.URL, Format: "rss"}},
+				},
+			}},
+		},
+		Collector: testCol,
+		Registry:  reg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Settings{
+		BotName:   "Aegys",
+		APISecret: "sentinel-secret",
+		AIBackend: "mock",
+	}
+	guard := rbac.New([]string{"mock:admin"}, nil, true)
+	rt := router.New(cfg.BotName, guard, backend.NewMock(), nil)
+	rt.SetSentinel(eng)
+
+	srv := &Server{Cfg: cfg, Router: rt, Registry: reg, Sentinel: eng}
+	mux := srv.Routes()
+
+	// Unauthorized request rejected
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sentinel/jobs", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", rec.Code)
+	}
+
+	// List jobs
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sentinel/jobs", nil)
+	req.Header.Set("Authorization", "Bearer sentinel-secret")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "daily-brief") {
+		t.Fatalf("unexpected sentinel jobs response: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Run job via API (notifies mock channel)
+	runReq := httptest.NewRequest(http.MethodPost, "/api/v1/sentinel/run/daily-brief", strings.NewReader(`{"notify":true}`))
+	runReq.Header.Set("Authorization", "Bearer sentinel-secret")
+	runRec := httptest.NewRecorder()
+	mux.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusOK || len(mockCh.History) != 1 {
+		t.Fatalf("unexpected sentinel run response: code=%d body=%s history=%d", runRec.Code, runRec.Body.String(), len(mockCh.History))
+	}
+
+	// Fetch cached Morning Briefing
+	brReq := httptest.NewRequest(http.MethodGet, "/api/v1/sentinel/briefing", nil)
+	brReq.Header.Set("Authorization", "Bearer sentinel-secret")
+	brRec := httptest.NewRecorder()
+	mux.ServeHTTP(brRec, brReq)
+	if brRec.Code != http.StatusOK || !strings.Contains(brRec.Body.String(), "Test News") {
+		t.Fatalf("unexpected sentinel briefing response: code=%d body=%s", brRec.Code, brRec.Body.String())
+	}
+
+	// Embedded Web Dashboard
+	dashRec := httptest.NewRecorder()
+	mux.ServeHTTP(dashRec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+	if dashRec.Code != http.StatusOK || !strings.Contains(dashRec.Body.String(), "Aegys Sentinel") {
+		t.Fatalf("unexpected /dashboard response: code=%d", dashRec.Code)
+	}
+
+	// Add job rule with topics via REST API
+	addJob := httptest.NewRequest(http.MethodPost, "/api/v1/watch/rules", strings.NewReader(`{"kind":"job","name":"Backend Go","keywords":["go","docker"],"topics":["pleno","pj"],"remote_only":true}`))
+	addJob.Header.Set("Authorization", "Bearer sentinel-secret")
+	addJobRec := httptest.NewRecorder()
+	mux.ServeHTTP(addJobRec, addJob)
+	if addJobRec.Code != http.StatusOK || !strings.Contains(addJobRec.Body.String(), "job-backend-go") {
+		t.Fatalf("unexpected POST /api/v1/watch/rules response: code=%d body=%s", addJobRec.Code, addJobRec.Body.String())
+	}
+
+	// Add WhatsApp source with job focus via REST API
+	addSrc := httptest.NewRequest(http.MethodPost, "/api/v1/watch/sources", strings.NewReader(`{"platform":"whatsapp","target":"120363000000000000@g.us","name":"Empregos TI","focus":"job"}`))
+	addSrc.Header.Set("Authorization", "Bearer sentinel-secret")
+	addSrcRec := httptest.NewRecorder()
+	mux.ServeHTTP(addSrcRec, addSrc)
+	if addSrcRec.Code != http.StatusOK || !strings.Contains(addSrcRec.Body.String(), `"focus":"job"`) {
+		t.Fatalf("unexpected POST /api/v1/watch/sources response: code=%d body=%s", addSrcRec.Code, addSrcRec.Body.String())
+	}
+
+	// GET /api/v1/watch returns created rule & source
+	getWatch := httptest.NewRequest(http.MethodGet, "/api/v1/watch", nil)
+	getWatch.Header.Set("Authorization", "Bearer sentinel-secret")
+	getWatchRec := httptest.NewRecorder()
+	mux.ServeHTTP(getWatchRec, getWatch)
+	if getWatchRec.Code != http.StatusOK || !strings.Contains(getWatchRec.Body.String(), "Backend Go") || !strings.Contains(getWatchRec.Body.String(), "Empregos TI") {
+		t.Fatalf("unexpected GET /api/v1/watch response: code=%d body=%s", getWatchRec.Code, getWatchRec.Body.String())
+	}
+
+	// Delete rule & source
+	delRule := httptest.NewRequest(http.MethodDelete, "/api/v1/watch/rules/job-backend-go", nil)
+	delRule.Header.Set("Authorization", "Bearer sentinel-secret")
+	delRuleRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRuleRec, delRule)
+	if delRuleRec.Code != http.StatusOK || !strings.Contains(delRuleRec.Body.String(), `"removed":true`) {
+		t.Fatalf("unexpected DELETE /api/v1/watch/rules response: code=%d body=%s", delRuleRec.Code, delRuleRec.Body.String())
+	}
+
+	// Dynamic Cron Job CRUD via REST API (create custom website monitor, pause, delete)
+	addCron := httptest.NewRequest(http.MethodPost, "/api/v1/sentinel/jobs", strings.NewReader(`{"name":"Custom Site Watch","type":"price","schedule":"0 */2 * * *","enabled":true,"price":{"url":"https://example.com/item","target_price":999,"currency":"BRL"}}`))
+	addCron.Header.Set("Authorization", "Bearer sentinel-secret")
+	addCronRec := httptest.NewRecorder()
+	mux.ServeHTTP(addCronRec, addCron)
+	if addCronRec.Code != http.StatusOK || !strings.Contains(addCronRec.Body.String(), "price-custom-site-watch") {
+		t.Fatalf("unexpected POST /api/v1/sentinel/jobs: code=%d body=%s", addCronRec.Code, addCronRec.Body.String())
+	}
+
+	pauseCron := httptest.NewRequest(http.MethodPatch, "/api/v1/sentinel/jobs/price-custom-site-watch", strings.NewReader(`{"enabled":false}`))
+	pauseCron.Header.Set("Authorization", "Bearer sentinel-secret")
+	pauseCronRec := httptest.NewRecorder()
+	mux.ServeHTTP(pauseCronRec, pauseCron)
+	if pauseCronRec.Code != http.StatusOK || !strings.Contains(pauseCronRec.Body.String(), `"enabled":false`) {
+		t.Fatalf("unexpected PATCH /api/v1/sentinel/jobs: code=%d body=%s", pauseCronRec.Code, pauseCronRec.Body.String())
+	}
+
+	delCron := httptest.NewRequest(http.MethodDelete, "/api/v1/sentinel/jobs/price-custom-site-watch", nil)
+	delCron.Header.Set("Authorization", "Bearer sentinel-secret")
+	delCronRec := httptest.NewRecorder()
+	mux.ServeHTTP(delCronRec, delCron)
+	if delCronRec.Code != http.StatusOK || !strings.Contains(delCronRec.Body.String(), `"removed":true`) {
+		t.Fatalf("unexpected DELETE /api/v1/sentinel/jobs: code=%d body=%s", delCronRec.Code, delCronRec.Body.String())
 	}
 }
 
@@ -164,5 +318,73 @@ func TestGitHubWebhookEndpoint(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || len(mockCh.History) != 1 || !strings.Contains(mockCh.History[0].Text, "PR #12 opened") {
 		t.Fatalf("unexpected github webhook result: code=%d history=%+v", rec.Code, mockCh.History)
+	}
+}
+
+func TestEvolutionRESTEndpoints(t *testing.T) {
+	cfg := config.Settings{
+		BotName:         "Aegys",
+		APISecret:       "evo-secret",
+		AIBackend:       "mock",
+		EnableEvolution: true,
+	}
+	guard := rbac.New([]string{"mock:admin"}, nil, true)
+	rt := router.New(cfg.BotName, guard, backend.NewMock(), nil)
+	reg := channels.NewRegistry()
+	reg.Register(mock.NewAdapter())
+
+	evoEng, err := evolution.NewEngine(evolution.EngineOptions{
+		Registry:         reg,
+		MinPromptRepeats: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine failed: %v", err)
+	}
+	rt.SetEvolution(evoEng)
+	_, _ = evoEng.RecordFeedback("mock", "admin", "c1", "", "Prefiro respostas sempre curtas")
+
+	srv := &Server{Cfg: cfg, Router: rt, Registry: reg, Evolution: evoEng}
+	mux := srv.Routes()
+
+	// Unauthenticated request returns 401
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/evolution/report", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", rec.Code)
+	}
+
+	// Trigger consolidation via POST /api/v1/evolution/consolidate
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/evolution/consolidate", strings.NewReader(`{"notify":false}`))
+	req.Header.Set("Authorization", "Bearer evo-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on consolidate, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var consResp struct {
+		OK           bool                 `json:"ok"`
+		NewProposals []evolution.Proposal `json:"new_proposals"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&consResp); err != nil || !consResp.OK || len(consResp.NewProposals) != 1 {
+		t.Fatalf("unexpected consolidate response: %+v err=%v", consResp, err)
+	}
+
+	// Approve proposal via POST /api/v1/evolution/proposals/{id}/approve
+	propID := consResp.NewProposals[0].ID
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/evolution/proposals/"+propID+"/approve", nil)
+	req.Header.Set("Authorization", "Bearer evo-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "approved") {
+		t.Fatalf("expected 200 on proposal approve, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Verify report reflects 0 pending, 1 approved
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/evolution/report", nil)
+	req.Header.Set("Authorization", "Bearer evo-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"approved_count":1`) {
+		t.Fatalf("unexpected evolution report: %d %s", rec.Code, rec.Body.String())
 	}
 }

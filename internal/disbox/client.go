@@ -14,15 +14,15 @@ import (
 
 // HistoryItem models an entry returned by Disbox /v1/history.
 type HistoryItem struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Token      string `json:"token"`
-	LinkToken  string `json:"link_token"`
-	Size       int64  `json:"size"`
-	SizeHuman  string `json:"size_human"`
-	MediaType  string `json:"media_type"`
-	CreatedAt  string `json:"created_at"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	Token     string `json:"token"`
+	LinkToken string `json:"link_token"`
+	Size      int64  `json:"size"`
+	SizeHuman string `json:"size_human"`
+	MediaType string `json:"media_type"`
+	CreatedAt string `json:"created_at"`
 }
 
 // QueueItem represents an active download enriched with optional progress info.
@@ -36,14 +36,14 @@ type QueueItem struct {
 
 // SearchResult models a search hit returned by Disbox /v1/search.
 type SearchResult struct {
-	Title    string `json:"title"`
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Year     string `json:"year"`
-	Quality  string `json:"quality"`
-	Size     string `json:"size"`
-	Magnet   string `json:"magnet"`
-	URL      string `json:"url"`
+	Title   string `json:"title"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Year    string `json:"year"`
+	Quality string `json:"quality"`
+	Size    string `json:"size"`
+	Magnet  string `json:"magnet"`
+	URL     string `json:"url"`
 }
 
 // Client talks to Disbox's /v1 REST API with Bearer token authentication.

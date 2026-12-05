@@ -19,15 +19,15 @@ type Settings struct {
 	EnableMock bool
 
 	// AI Backend selection: mock | agy-gateway | ollama | openai
-	AIBackend       string
-	AISystemPrompt  string
-	AgyGatewayURL   string
+	AIBackend        string
+	AISystemPrompt   string
+	AgyGatewayURL    string
 	AgyGatewaySecret string
-	OllamaURL       string
-	OllamaModel     string
-	OpenAIBaseURL   string
-	OpenAIAPIKey    string
-	OpenAIModel     string
+	OllamaURL        string
+	OllamaModel      string
+	OpenAIBaseURL    string
+	OpenAIAPIKey     string
+	OpenAIModel      string
 
 	// RBAC
 	AdminUserIDs   []string
@@ -47,14 +47,14 @@ type Settings struct {
 	TelegramWebhookSecret string
 
 	// WhatsApp (Pluggable Provider)
-	EnableWhatsApp          bool
-	WhatsAppProvider        string // evolution | webhook
-	WhatsAppWebhookSecret   string
-	EvolutionAPIURL         string
-	EvolutionInstance       string
-	EvolutionAPIKey         string
-	WhatsAppGenericSendURL  string
-	WhatsAppGenericAuthTok  string
+	EnableWhatsApp         bool
+	WhatsAppProvider       string // evolution | webhook
+	WhatsAppWebhookSecret  string
+	EvolutionAPIURL        string
+	EvolutionInstance      string
+	EvolutionAPIKey        string
+	WhatsAppGenericSendURL string
+	WhatsAppGenericAuthTok string
 
 	// Optional Disbox integration
 	DisboxURL      string

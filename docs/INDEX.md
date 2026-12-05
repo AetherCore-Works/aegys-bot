@@ -7,6 +7,7 @@
 - [AGENTS.md](../AGENTS.md): Always-on agent instructions, canonical commands, repository map, and hard invariants.
 - [README.md](../README.md): Project overview, architecture diagram, quickstart (`--dev-cli`), Docker Compose setup, and HTTP API table.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): Development setup, extension points, privacy/no-secrets rules, PR workflow, and local sandboxing (`ai-jail` + `compose.sandbox.yaml`).
+- [sentinel.md](sentinel.md): Sentinel scheduled monitoring pipelines, passive Watchlist radar (`/watch`, natural language, `/dashboard`), REST API, security guardrails, and Docker/Playwright notes.
 - [PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md): PR template capturing circumstances, changes, trade-offs, and verification commands.
 
 ## Architecture Decision Records (ADRs)
@@ -17,11 +18,13 @@
 - [0003-pure-go-zero-cgo-and-zero-token-sandbox.md](adr/0003-pure-go-zero-cgo-and-zero-token-sandbox.md): Why Aegys targets pure Go 1.24+ with zero CGO, minimal dependencies, and a zero-token local sandbox (`--dev-cli`, `ai-jail`, `compose.sandbox.yaml`).
 - [0004-async-sse-outbox-and-hitl-confirmations.md](adr/0004-async-sse-outbox-and-hitl-confirmations.md): Async 202 + SSE streaming, safe `outbox_files` attachment delivery, and 5-minute requester-bound HITL confirmations.
 - [0005-outbound-notify-and-webhook-security.md](adr/0005-outbound-notify-and-webhook-security.md): Outbound-only `/api/v1/notify` separation, per-webhook secret/HMAC verification, and bounded request bodies.
+- [0006-sentinel-monitoring-and-watchlist.md](adr/0006-sentinel-monitoring-and-watchlist.md): Optional in-process Sentinel scheduler, passive multi-channel Watchlist radar, shared `internal/ollama` worker, and SSRF/script/RBAC guardrails.
 
 ## Configuration & Sandboxing
 
 - [.env.example](../.env.example): Environment variables template for channels, RBAC, AI backends, and HTTP server.
 - [config/commands.example.json](../config/commands.example.json): Declarative custom AI commands loaded without modifying Go code.
+- [config/sentinel.example.json](../config/sentinel.example.json): Example scheduled Sentinel monitoring jobs (`price`, `jobs`, `github`, `briefing`).
 - [config/utcp-disbox.json](../config/utcp-disbox.json): UTCP tool manual for Disbox queue/search/download operations.
 - [config/utcp-github.json](../config/utcp-github.json): UTCP tool manual for GitHub repository/PR/issue operations.
 - [config/utcp-plane.json](../config/utcp-plane.json): UTCP tool manual for Plane issue-tracking operations.

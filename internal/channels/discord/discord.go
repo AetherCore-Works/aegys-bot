@@ -88,6 +88,19 @@ func (a *Adapter) Send(ctx context.Context, recipient, text string) error {
 	return a.SendChannelMessage(ctx, chID, text)
 }
 
+// SendWithButtons opens (or reuses) a Discord DM channel and delivers interactive 1-click buttons.
+func (a *Adapter) SendWithButtons(ctx context.Context, recipient, text string, buttons []channels.ActionButton) error {
+	chID, err := a.openDM(ctx, recipient)
+	if err != nil {
+		return err
+	}
+	rb := make([]router.ActionButton, 0, len(buttons))
+	for _, b := range buttons {
+		rb = append(rb, router.ActionButton{Label: b.Label, Command: b.Command, Row: b.Row})
+	}
+	return a.SendChannelMessageWithButtons(ctx, chID, text, rb)
+}
+
 // SendFile opens (or reuses) a Discord DM channel with recipient (user ID) and uploads a file attachment.
 func (a *Adapter) SendFile(ctx context.Context, recipient string, file channels.FileAttachment) error {
 	chID, err := a.openDM(ctx, recipient)
@@ -279,6 +292,26 @@ func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 		},
 		{"name": "wol", "description": "Request Wake-on-LAN with confirmation (admin)"},
 		{"name": "reset", "description": "Reset your AI conversation session"},
+		{
+			"name":        "feedback",
+			"description": "Send thumbs up/down or a correction to Aegys evolution telemetry",
+			"options": []map[string]any{{
+				"type":        3,
+				"name":        "note",
+				"description": "up, down, or correction text",
+				"required":    true,
+			}},
+		},
+		{
+			"name":        "evolution",
+			"description": "Inspect self-improvement report, telemetry stats, or trigger consolidation (admin)",
+			"options": []map[string]any{{
+				"type":        3,
+				"name":        "action",
+				"description": "Optional: report | stats | consolidate | approve <id> | reject <id>",
+				"required":    false,
+			}},
+		},
 		{
 			"name":        "ask",
 			"description": "Ask Aegys AI assistant",

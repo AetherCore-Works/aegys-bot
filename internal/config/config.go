@@ -74,6 +74,17 @@ type Settings struct {
 	HomeAssistantURL          string
 	HomeAssistantToken        string
 	HomeAssistantEntitiesFile string
+
+	// Optional Self-Improving Evolution Loop (Telemetry + ai-memory MCP + local ollama-worker)
+	EnableEvolution           bool
+	EvolutionStateFile        string
+	EvolutionNotifyTargets    string
+	EvolutionOllamaURL        string
+	EvolutionOllamaModel      string
+	EvolutionAIMemoryURL      string
+	EvolutionAIMemoryToken    string
+	EvolutionConsolidateHour  int
+	EvolutionMinPromptRepeats int
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -86,6 +97,16 @@ func Load(dotenvPath string) Settings {
 	if err != nil || port <= 0 {
 		port = 8090
 	}
+	consolidateHour, err := strconv.Atoi(envOr("EVOLUTION_CONSOLIDATE_HOUR", "3"))
+	if err != nil || consolidateHour < 0 || consolidateHour > 23 {
+		consolidateHour = 3
+	}
+	minPromptRepeats, err := strconv.Atoi(envOr("EVOLUTION_MIN_PROMPT_REPEATS", "3"))
+	if err != nil || minPromptRepeats < 2 {
+		minPromptRepeats = 3
+	}
+	ollamaURL := strings.TrimRight(envOr("OLLAMA_URL", "http://127.0.0.1:11434"), "/")
+	ollamaModel := envOr("OLLAMA_MODEL", "qwen3:8b")
 
 	return Settings{
 		Host:             envOr("AEGYS_HOST", "127.0.0.1"),
@@ -101,8 +122,8 @@ func Load(dotenvPath string) Settings {
 		AISystemPrompt:   envOr("AI_SYSTEM_PROMPT", "You are Aegys, a concise and reliable personal operations assistant."),
 		AgyGatewayURL:    strings.TrimRight(envOr("AGY_GATEWAY_URL", "http://127.0.0.1:8088"), "/"),
 		AgyGatewaySecret: strings.TrimSpace(os.Getenv("AGY_GATEWAY_SECRET")),
-		OllamaURL:        strings.TrimRight(envOr("OLLAMA_URL", "http://127.0.0.1:11434"), "/"),
-		OllamaModel:      envOr("OLLAMA_MODEL", "qwen3:8b"),
+		OllamaURL:        ollamaURL,
+		OllamaModel:      ollamaModel,
 		OpenAIBaseURL:    strings.TrimRight(envOr("OPENAI_BASE_URL", "https://api.openai.com/v1"), "/"),
 		OpenAIAPIKey:     strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
 		OpenAIModel:      envOr("OPENAI_MODEL", "gpt-4o-mini"),
@@ -144,6 +165,16 @@ func Load(dotenvPath string) Settings {
 		HomeAssistantURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("HOMEASSISTANT_URL")), "/"),
 		HomeAssistantToken:        strings.TrimSpace(os.Getenv("HOMEASSISTANT_TOKEN")),
 		HomeAssistantEntitiesFile: envOr("HOMEASSISTANT_ENTITIES_FILE", "config/homeassistant.entities.example.json"),
+
+		EnableEvolution:           boolEnv("ENABLE_EVOLUTION", false),
+		EvolutionStateFile:        envOr("EVOLUTION_STATE_FILE", "data/evolution-state.json"),
+		EvolutionNotifyTargets:    strings.TrimSpace(os.Getenv("EVOLUTION_NOTIFY_TARGETS")),
+		EvolutionOllamaURL:        strings.TrimRight(envOr("EVOLUTION_OLLAMA_URL", ollamaURL), "/"),
+		EvolutionOllamaModel:      envOr("EVOLUTION_OLLAMA_MODEL", ollamaModel),
+		EvolutionAIMemoryURL:      strings.TrimSpace(os.Getenv("EVOLUTION_AI_MEMORY_URL")),
+		EvolutionAIMemoryToken:    strings.TrimSpace(os.Getenv("EVOLUTION_AI_MEMORY_TOKEN")),
+		EvolutionConsolidateHour:  consolidateHour,
+		EvolutionMinPromptRepeats: minPromptRepeats,
 	}
 }
 

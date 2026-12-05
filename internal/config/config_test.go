@@ -36,4 +36,8 @@ func TestLoadDefaultsAndDotEnv(t *testing.T) {
 	if !cfg.DMOnly {
 		t.Fatal("DMOnly should default to true")
 	}
+	if cfg.EnableEvolution || cfg.EvolutionConsolidateHour != 3 || cfg.EvolutionMinPromptRepeats != 3 {
+		t.Fatalf("unexpected evolution defaults: enabled=%v hour=%d minRepeats=%d",
+			cfg.EnableEvolution, cfg.EvolutionConsolidateHour, cfg.EvolutionMinPromptRepeats)
+	}
 }

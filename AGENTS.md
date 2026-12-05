@@ -35,6 +35,8 @@ docker compose -f compose.sandbox.yaml up --build
 - `internal/utcp/` — Generic UTCP runtime (`manual.go`, `executor.go`, `agent.go`) with 2-stage progressive discovery.
 - `internal/devhub/` — GitHub webhook handler and `/gh` Fast-Path integration.
 - `internal/disbox/` — Disbox REST client for Fast-Path media/queue commands.
+- `internal/ollama/` — Shared local Ollama HTTP worker client for zero-cloud-cost background inference.
+- `internal/evolution/` — Optional self-improving evolution loop (telemetry capture, off-peak consolidation via `internal/ollama` + MCP `ai-memory`, and 1-click chat proposals).
 - `scripts/` — Deployment helpers (`deploy-rpi.sh`).
 - `docs/` — Documentation index (`docs/INDEX.md`) and Architecture Decision Records (`docs/adr/`).
 

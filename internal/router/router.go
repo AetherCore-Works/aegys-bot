@@ -86,9 +86,10 @@ type Router struct {
 	store    *SessionStore
 	devhub   DevHubClient
 	disbox   DisboxClient
-	utcp     *utcp.Registry
-	haClient *homeassistant.Client
-	haCat    *homeassistant.Catalog
+	utcp      *utcp.Registry
+	haClient  *homeassistant.Client
+	haCat     *homeassistant.Catalog
+	evolution EvolutionController
 }
 
 // SetHomeAssistant attaches an optional Home Assistant client and entity catalog for /casa and /ha.
@@ -186,91 +187,100 @@ func (r *Router) Handle(ctx context.Context, msg InboundMessage) Response {
 		}
 		arg := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
 
-		switch cmd {
-		case "/start", "/help":
-			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: r.helpText(role)}
-		case "/ping":
-			uptime := time.Since(r.startedAt).Round(time.Second)
-			return Response{
-				Allowed: true,
-				Path:    "fast",
-				Role:    role.String(),
-				Text:    fmt.Sprintf("**%s** is online (uptime: `%s`, backend: `%s`).", r.botName, uptime, r.ai.Name()),
-			}
-		case "/whoami":
-			return Response{
-				Allowed: true,
-				Path:    "fast",
-				Role:    role.String(),
-				Text:    fmt.Sprintf("Platform: `%s`\nUser ID: `%s`\nRole: `%s`\nDM: `%v`", msg.Platform, msg.UserID, role.String(), msg.IsDM),
-			}
-		case "/reset", "/new":
-			r.resetSession(msg.Platform, msg.ChatID)
-			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Conversation context reset. Your next message starts a fresh session."}
-		case "/status":
-			return r.handleStatus(ctx, role)
-		case "/tasks":
-			return r.handleTasks(ctx, role)
-		case "/run":
-			return r.handleRunTask(ctx, role, arg)
-		case "/toggle":
-			return r.handleToggleTask(ctx, role, arg)
-		case "/tasklog":
-			return r.handleTaskLog(ctx, role, arg)
-		case "/newtask":
-			return r.handleNewTask(ctx, role, arg)
-		case "/wol":
-			return r.handleWakeHost(ctx, msg, role)
-		case "/confirm":
-			return r.handleConfirm(ctx, msg, role, arg)
-		case "/cancel":
-			return r.handleCancel(msg, role, arg)
-		case "/feedback":
-			return r.handleFeedback(ctx, msg, role, arg)
-		case "/evolution":
-			return r.handleEvolution(ctx, role, arg)
-		case "/outbox":
-			return r.handleOutbox(ctx, role, arg)
-		case "/cockpit":
-			return r.handleCockpit(ctx, role)
-		case "/gh":
-			return r.handleDevHub(ctx, role, arg)
-		case "/fila":
-			return r.handleDisboxQueue(ctx, role)
-		case "/historico":
-			return r.handleDisboxHistory(ctx, role, arg)
-		case "/dl":
-			return r.handleDisboxAddTorrent(ctx, role, arg)
-		case "/buscar":
-			return r.handleDisboxSearch(ctx, role, arg)
-		case "/utcp":
-			return r.handleUTCP(ctx, role, arg)
-		case "/casa", "/ha":
-			return r.handleHomeAssistant(ctx, msg, role, arg)
-		case "/ask":
-			if arg == "" {
-				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
-			}
-			return r.handleAI(ctx, msg, role, arg)
-		default:
-			if customCmd, ok := r.custom[cmd]; ok {
-				if customCmd.AdminOnly && !rbac.CanExecute(role, rbac.RoleAdmin) {
-					return r.adminRequired(role, cmd)
-				}
-				prompt := strings.ReplaceAll(customCmd.PromptTemplate, "{{input}}", arg)
-				return r.handleAI(ctx, msg, role, strings.TrimSpace(prompt))
-			}
-			return Response{
-				Allowed: true,
-				Path:    "fast",
-				Role:    role.String(),
-				Text:    fmt.Sprintf("Unknown command `%s`. Type `/help` to view available commands.", cmd),
-			}
+		started := time.Now()
+		res := r.dispatchCommand(ctx, msg, role, cmd, arg)
+		if evo := r.getEvolution(); evo != nil && cmd != "/feedback" && cmd != "/evolution" && cmd != "/ask" {
+			evo.RecordCommand(msg.Platform, msg.UserID, cmd, time.Since(started), detectResponseFailure(res))
 		}
+		return res
 	}
 
 	// Free text routes directly to AI-Path
 	return r.handleAI(ctx, msg, role, text)
+}
+
+func (r *Router) dispatchCommand(ctx context.Context, msg InboundMessage, role rbac.Role, cmd, arg string) Response {
+	switch cmd {
+	case "/start", "/help":
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: r.helpText(role)}
+	case "/ping":
+		uptime := time.Since(r.startedAt).Round(time.Second)
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("**%s** is online (uptime: `%s`, backend: `%s`).", r.botName, uptime, r.ai.Name()),
+		}
+	case "/whoami":
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("Platform: `%s`\nUser ID: `%s`\nRole: `%s`\nDM: `%v`", msg.Platform, msg.UserID, role.String(), msg.IsDM),
+		}
+	case "/reset", "/new":
+		r.resetSession(msg.Platform, msg.ChatID)
+		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Conversation context reset. Your next message starts a fresh session."}
+	case "/status":
+		return r.handleStatus(ctx, role)
+	case "/tasks":
+		return r.handleTasks(ctx, role)
+	case "/run":
+		return r.handleRunTask(ctx, role, arg)
+	case "/toggle":
+		return r.handleToggleTask(ctx, role, arg)
+	case "/tasklog":
+		return r.handleTaskLog(ctx, role, arg)
+	case "/newtask":
+		return r.handleNewTask(ctx, role, arg)
+	case "/wol":
+		return r.handleWakeHost(ctx, msg, role)
+	case "/confirm":
+		return r.handleConfirm(ctx, msg, role, arg)
+	case "/cancel":
+		return r.handleCancel(msg, role, arg)
+	case "/feedback":
+		return r.handleFeedback(ctx, msg, role, arg)
+	case "/evolution":
+		return r.handleEvolution(ctx, role, arg)
+	case "/outbox":
+		return r.handleOutbox(ctx, role, arg)
+	case "/cockpit":
+		return r.handleCockpit(ctx, role)
+	case "/gh":
+		return r.handleDevHub(ctx, role, arg)
+	case "/fila":
+		return r.handleDisboxQueue(ctx, role)
+	case "/historico":
+		return r.handleDisboxHistory(ctx, role, arg)
+	case "/dl":
+		return r.handleDisboxAddTorrent(ctx, role, arg)
+	case "/buscar":
+		return r.handleDisboxSearch(ctx, role, arg)
+	case "/utcp":
+		return r.handleUTCP(ctx, role, arg)
+	case "/casa", "/ha":
+		return r.handleHomeAssistant(ctx, msg, role, arg)
+	case "/ask":
+		if arg == "" {
+			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
+		}
+		return r.handleAI(ctx, msg, role, arg)
+	default:
+		if customCmd, ok := r.lookupCustomCommand(cmd); ok {
+			if customCmd.AdminOnly && !rbac.CanExecute(role, rbac.RoleAdmin) {
+				return r.adminRequired(role, cmd)
+			}
+			prompt := strings.ReplaceAll(customCmd.PromptTemplate, "{{input}}", arg)
+			return r.handleAI(ctx, msg, role, strings.TrimSpace(prompt))
+		}
+		return Response{
+			Allowed: true,
+			Path:    "fast",
+			Role:    role.String(),
+			Text:    fmt.Sprintf("Unknown command `%s`. Type `/help` to view available commands.", cmd),
+		}
+	}
 }
 
 func (r *Router) handleStatus(ctx context.Context, role rbac.Role) Response {
@@ -581,6 +591,15 @@ func (r *Router) handleCancel(msg InboundMessage, role rbac.Role, arg string) Re
 }
 
 func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Role, prompt string) Response {
+	started := time.Now()
+	effectivePrompt := prompt
+	evo := r.getEvolution()
+	if evo != nil {
+		if guidance := evo.PromptGuidance(); guidance != "" {
+			effectivePrompt = guidance + "\n\nUser request:\n" + prompt
+		}
+	}
+
 	convID := r.getSession(msg.Platform, msg.ChatID)
 	var outboxFiles []string
 	seenOutbox := make(map[string]struct{})
@@ -611,8 +630,11 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 	var reply string
 	if reg := r.getUTCP(); reg != nil && reg.ActiveToolCount() > 0 && rbac.CanExecute(role, rbac.RoleAdmin) {
 		var err error
-		reply, err = reg.RunProgressiveLoop(ctx, prompt, askOnce, 4)
+		reply, err = reg.RunProgressiveLoop(ctx, effectivePrompt, askOnce, 4)
 		if err != nil {
+			if evo != nil {
+				evo.RecordAIPrompt(msg.Platform, msg.UserID, prompt, time.Since(started), err.Error())
+			}
 			return Response{Allowed: true, Path: "ai", Role: role.String(), Text: fmt.Sprintf("AI backend error: %v", err)}
 		}
 	} else {
@@ -621,9 +643,12 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 			UserID:         msg.UserID,
 			ChatID:         msg.ChatID,
 			ConversationID: convID,
-			Prompt:         prompt,
+			Prompt:         effectivePrompt,
 		})
 		if err != nil {
+			if evo != nil {
+				evo.RecordAIPrompt(msg.Platform, msg.UserID, prompt, time.Since(started), err.Error())
+			}
 			return Response{Allowed: true, Path: "ai", Role: role.String(), Text: fmt.Sprintf("AI backend error: %v", err)}
 		}
 		if res.ConversationID != "" {
@@ -631,6 +656,10 @@ func (r *Router) handleAI(ctx context.Context, msg InboundMessage, role rbac.Rol
 		}
 		reply = res.Reply
 		outboxFiles = res.OutboxFiles
+	}
+
+	if evo != nil {
+		evo.RecordAIPrompt(msg.Platform, msg.UserID, prompt, time.Since(started), "")
 	}
 
 	reply = strings.TrimSpace(reply)
@@ -1060,100 +1089,6 @@ func (r *Router) adminRequired(role rbac.Role, cmd string) Response {
 	}
 }
 
-func (r *Router) handleFeedback(ctx context.Context, msg InboundMessage, role rbac.Role, arg string) Response {
-	evo, ok := r.ai.(backend.EvolutionBackend)
-	if !ok {
-		return Response{
-			Allowed: true,
-			Path:    "fast",
-			Role:    role.String(),
-			Text:    fmt.Sprintf("Active backend `%s` does not support evolution feedback.", r.ai.Name()),
-		}
-	}
-	raw := strings.TrimSpace(arg)
-	if raw == "" {
-		return Response{
-			Allowed: true,
-			Path:    "fast",
-			Role:    role.String(),
-			Text:    "Usage: `/feedback up|down|<correction text>`",
-		}
-	}
-	rating := ""
-	correction := ""
-	switch strings.ToLower(raw) {
-	case "up", "+1", "👍":
-		rating = "up"
-	case "down", "-1", "👎":
-		rating = "down"
-	default:
-		correction = raw
-	}
-	convID := r.getSession(msg.Platform, msg.ChatID)
-	kind, err := evo.SubmitFeedback(ctx, convID, rating, correction)
-	if err != nil {
-		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to submit feedback: `%v`", err)}
-	}
-	return Response{
-		Allowed: true,
-		Path:    "fast",
-		Role:    role.String(),
-		Text:    fmt.Sprintf("Feedback recorded (`%s`).", kind),
-	}
-}
-
-func (r *Router) handleEvolution(ctx context.Context, role rbac.Role, arg string) Response {
-	if !rbac.CanExecute(role, rbac.RoleAdmin) {
-		return r.adminRequired(role, "/evolution")
-	}
-	evo, ok := r.ai.(backend.EvolutionBackend)
-	if !ok {
-		return Response{
-			Allowed: true,
-			Path:    "fast",
-			Role:    role.String(),
-			Text:    fmt.Sprintf("Active backend `%s` does not support the evolution loop.", r.ai.Name()),
-		}
-	}
-
-	fields := strings.Fields(strings.TrimSpace(arg))
-	if len(fields) >= 2 {
-		sub := strings.ToLower(fields[0])
-		id := strings.TrimSpace(fields[1])
-		if sub == "approve" || sub == "reject" {
-			msg, err := evo.DecideProposal(ctx, id, sub == "approve")
-			if err != nil {
-				return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Evolution action failed: `%v`", err)}
-			}
-			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: msg}
-		}
-	}
-
-	report, err := evo.EvolutionReport(ctx)
-	if err != nil {
-		return Response{Allowed: true, Path: "fast", Role: role.String(), Text: fmt.Sprintf("Failed to fetch evolution report: `%v`", err)}
-	}
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("## Evolution Loop (enabled: `%v`, pending: `%d`)\n", report.Enabled, report.PendingCount))
-	shown := 0
-	for _, p := range report.Proposals {
-		if !strings.EqualFold(p.Status, "pending") {
-			continue
-		}
-		b.WriteString(fmt.Sprintf("- `%s` [%s]: %s\n", p.ID, p.Kind, p.Title))
-		shown++
-		if shown >= 10 {
-			break
-		}
-	}
-	if shown == 0 {
-		b.WriteString("_No pending proposals._")
-	} else {
-		b.WriteString("\nUse `/evolution approve <id>` or `/evolution reject <id>`.")
-	}
-	return Response{Allowed: true, Path: "fast", Role: role.String(), Text: strings.TrimSpace(b.String())}
-}
-
 func (r *Router) helpText(role rbac.Role) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("## %s Commands\n", r.botName))
@@ -1173,7 +1108,7 @@ func (r *Router) helpText(role rbac.Role) string {
 		b.WriteString("- `/newtask <cron> | <prompt>` — Create a scheduled automation *(admin)*\n")
 		b.WriteString("- `/wol` — Request Wake-on-LAN (with confirmation card) *(admin)*\n")
 		b.WriteString("- `/confirm <id>` / `/cancel <id>` — Resolve pending HITL confirmations *(admin)*\n")
-		b.WriteString("- `/evolution [approve|reject <id>]` — Manage evolution proposals *(admin)*\n")
+		b.WriteString("- `/evolution [stats|consolidate|approve|reject <id>]` — Self-improvement telemetry & 1-click proposals *(admin)*\n")
 		b.WriteString("- `/gh <pr|issue> <owner/repo> <number>` — Fetch GitHub PR/issue summary *(admin)*\n")
 		b.WriteString("- `/fila` / `/historico [n]` / `/dl <magnet>` / `/buscar <query>` — Disbox Fast-Path *(admin)*\n")
 		b.WriteString("- `/utcp [describe <tool> | call <tool> [json]]` — Inspect or run UTCP tools *(admin)*\n")
@@ -1182,15 +1117,11 @@ func (r *Router) helpText(role rbac.Role) string {
 	b.WriteString("\n**AI-Path:**\n")
 	b.WriteString("- `/ask <prompt>` or any plain text message — Route to `" + r.ai.Name() + "`\n")
 
-	if len(r.custom) > 0 {
-		names := make([]string, 0, len(r.custom))
-		for k := range r.custom {
-			names = append(names, k)
-		}
-		sort.Strings(names)
+	customList := r.snapshotCustomCommands()
+	if len(customList) > 0 {
+		sort.Slice(customList, func(i, j int) bool { return customList[i].Name < customList[j].Name })
 		b.WriteString("\n**Custom Commands:**\n")
-		for _, k := range names {
-			c := r.custom[k]
+		for _, c := range customList {
 			if c.AdminOnly && !rbac.CanExecute(role, rbac.RoleAdmin) {
 				continue
 			}

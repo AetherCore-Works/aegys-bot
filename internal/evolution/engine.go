@@ -263,18 +263,17 @@ func (e *Engine) Consolidate(ctx context.Context, notify bool) (ConsolidationRun
 	aiMemStatus := "not_configured"
 	var aiMemSummary string
 
-	// Step 1: MCP ai-memory (memory_consolidate + memory_auto_improve)
+	// Step 1: MCP ai-memory (memory_consolidate + memory_auto_improve) using strict MCP tool schemas.
 	if e.AIMemory != nil && e.AIMemory.Configured() {
-		memPayload := map[string]any{
-			"top_commands":     topCmds,
-			"repeated_prompts": repeated,
-			"recent_failures":  recentFailures,
-			"feedback":         unconsumedFeedback,
-			"active_rules":     snap.ActiveRules,
-			"learned_commands": snap.LearnedCommands,
-		}
-		consRes, consErr := e.AIMemory.Consolidate(ctx, memPayload)
-		impRes, impErr := e.AIMemory.AutoImprove(ctx, memPayload)
+		multiPage := false
+		minConf := 0.7
+		consRes, consErr := e.AIMemory.Consolidate(ctx, ConsolidateParams{
+			MultiPage:    &multiPage,
+			Instructions: buildConsolidationInstructions(topCmds, repeated, recentFailures, unconsumedFeedback),
+		})
+		impRes, impErr := e.AIMemory.AutoImprove(ctx, AutoImproveParams{
+			MinConfidence: &minConf,
+		})
 		switch {
 		case consErr == nil && impErr == nil:
 			aiMemStatus = "consolidated+auto_improved"
@@ -543,7 +542,8 @@ func (e *Engine) DecideProposal(ctx context.Context, id string, approve bool) (s
 		}
 		memNote := ""
 		if e.AIMemory != nil && e.AIMemory.Configured() {
-			if memErr := e.AIMemory.StorePreference(ctx, prop.Kind, ruleText); memErr == nil {
+			page := buildEvolutionMemoryPage(prop, ruleText)
+			if memErr := e.AIMemory.WritePage(ctx, page); memErr == nil {
 				memNote = " (synced to ai-memory)"
 			}
 		}
@@ -674,6 +674,75 @@ func FormatReport(rep Report) (string, []channels.ActionButton) {
 }
 
 // --- Helpers ---
+
+func buildConsolidationInstructions(
+	topCmds []CommandMetric,
+	repeated []PromptCluster,
+	failures []FailureEvent,
+	feedback []FeedbackEvent,
+) string {
+	var parts []string
+	if len(topCmds) > 0 {
+		names := make([]string, 0, min(len(topCmds), 5))
+		for i := 0; i < len(topCmds) && i < 5; i++ {
+			names = append(names, fmt.Sprintf("%s(%dx)", topCmds[i].Name, topCmds[i].Count))
+		}
+		parts = append(parts, "Top commands: "+strings.Join(names, ", "))
+	}
+	if len(repeated) > 0 {
+		samples := make([]string, 0, min(len(repeated), 3))
+		for i := 0; i < len(repeated) && i < 3; i++ {
+			samples = append(samples, fmt.Sprintf("%q(%dx)", truncateText(repeated[i].Sample, 60), repeated[i].Count))
+		}
+		parts = append(parts, "Repeated prompts: "+strings.Join(samples, ", "))
+	}
+	if len(feedback) > 0 {
+		var notes []string
+		for _, fb := range feedback {
+			if c := strings.TrimSpace(fb.Correction); c != "" {
+				notes = append(notes, truncateText(c, 80))
+				if len(notes) >= 3 {
+					break
+				}
+			}
+		}
+		if len(notes) > 0 {
+			parts = append(parts, "User feedback corrections: "+strings.Join(notes, "; "))
+		}
+	}
+	if len(failures) > 0 {
+		parts = append(parts, fmt.Sprintf("Recent execution failures recorded: %d", len(failures)))
+	}
+	if len(parts) == 0 {
+		return "Consolidate recent Aegys Bot operational memory and preserve active preferences."
+	}
+	return "Focus consolidation on recent Aegys Bot telemetry signals: " + strings.Join(parts, ". ")
+}
+
+func buildEvolutionMemoryPage(prop Proposal, ruleText string) WritePageParams {
+	title := strings.TrimSpace(prop.Title)
+	if title == "" {
+		title = "Aegys Learned Rule " + prop.ID
+	}
+	slug := strings.TrimPrefix(normalizeSlashCommand(prop.ID), "/")
+	if slug == "" {
+		slug = shortHash(ruleText)[:8]
+	}
+	var body strings.Builder
+	body.WriteString("# " + title + "\n\n")
+	body.WriteString("- **Source:** aegys-evolution-loop (`" + prop.ID + "`)\n")
+	body.WriteString("- **Kind:** `" + prop.Kind + "`\n\n")
+	body.WriteString("## Rule\n\n")
+	body.WriteString(strings.TrimSpace(ruleText) + "\n")
+	if rat := strings.TrimSpace(prop.Rationale); rat != "" {
+		body.WriteString("\n## Rationale\n\n" + rat + "\n")
+	}
+	return WritePageParams{
+		Path: "_rules/aegys-" + slug + ".md",
+		Body: body.String(),
+		Kind: prop.Kind,
+	}
+}
 
 var reNonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// MemorySuggestion represents an improvement proposal returned by MCP ai-memory (memory_auto_improve).
+// MemorySuggestion represents an improvement proposal returned by MCP ai-memory.
 type MemorySuggestion struct {
 	Kind           string `json:"kind"`
 	Title          string `json:"title"`
@@ -34,20 +34,46 @@ type MemorySyncResult struct {
 	Suggestions  []MemorySuggestion `json:"suggestions,omitempty"`
 }
 
-// AIMemoryClient abstracts the MCP ai-memory integration (memory_consolidate / memory_auto_improve).
+// ConsolidateParams matches the MCP ai-memory `memory_consolidate` input schema.
+type ConsolidateParams struct {
+	SessionID    string `json:"session_id,omitempty"`
+	MultiPage    *bool  `json:"multi_page,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+}
+
+// AutoImproveParams matches the MCP ai-memory `memory_auto_improve` input schema.
+type AutoImproveParams struct {
+	SessionID     string   `json:"session_id,omitempty"`
+	MinConfidence *float64 `json:"min_confidence,omitempty"`
+}
+
+// WritePageParams matches the MCP ai-memory `memory_write_page` input schema.
+type WritePageParams struct {
+	Workspace string `json:"workspace,omitempty"`
+	Project   string `json:"project,omitempty"`
+	Path      string `json:"path"`
+	Body      string `json:"body"`
+	Kind      string `json:"kind,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+// AIMemoryClient abstracts the MCP ai-memory integration
+// (`memory_consolidate`, `memory_auto_improve`, and `memory_write_page`).
 type AIMemoryClient interface {
 	Name() string
 	Configured() bool
-	Consolidate(ctx context.Context, payload map[string]any) (MemorySyncResult, error)
-	AutoImprove(ctx context.Context, payload map[string]any) (MemorySyncResult, error)
-	StorePreference(ctx context.Context, kind, text string) error
+	Consolidate(ctx context.Context, params ConsolidateParams) (MemorySyncResult, error)
+	AutoImprove(ctx context.Context, params AutoImproveParams) (MemorySyncResult, error)
+	WritePage(ctx context.Context, params WritePageParams) error
 }
 
 // MCPMemoryClient communicates with an ai-memory MCP server over Streamable HTTP (JSON-RPC 2.0).
 type MCPMemoryClient struct {
-	Endpoint string
-	Token    string
-	Client   *http.Client
+	Endpoint  string
+	Token     string
+	Project   string
+	Workspace string
+	Client    *http.Client
 
 	mu        sync.Mutex
 	sessionID string
@@ -59,6 +85,7 @@ func NewMCPMemoryClient(endpoint, token string) *MCPMemoryClient {
 	return &MCPMemoryClient{
 		Endpoint: strings.TrimSpace(endpoint),
 		Token:    strings.TrimSpace(token),
+		Project:  "aegys-bot",
 		Client:   &http.Client{Timeout: 45 * time.Second},
 	}
 }
@@ -66,12 +93,24 @@ func NewMCPMemoryClient(endpoint, token string) *MCPMemoryClient {
 func (m *MCPMemoryClient) Name() string     { return "mcp:ai-memory" }
 func (m *MCPMemoryClient) Configured() bool { return m != nil && m.Endpoint != "" }
 
-// Consolidate invokes the MCP `memory_consolidate` tool on ai-memory.
-func (m *MCPMemoryClient) Consolidate(ctx context.Context, payload map[string]any) (MemorySyncResult, error) {
+// Consolidate invokes the MCP `memory_consolidate` tool using the server's schema
+// (`session_id`, `multi_page`, `instructions`).
+func (m *MCPMemoryClient) Consolidate(ctx context.Context, params ConsolidateParams) (MemorySyncResult, error) {
 	if !m.Configured() {
 		return MemorySyncResult{Available: false, Summary: "ai-memory not configured"}, nil
 	}
-	text, err := m.callTool(ctx, "memory_consolidate", payload)
+	args := make(map[string]any)
+	if sid := strings.TrimSpace(params.SessionID); sid != "" {
+		args["session_id"] = sid
+	}
+	if params.MultiPage != nil {
+		args["multi_page"] = *params.MultiPage
+	}
+	if instr := strings.TrimSpace(params.Instructions); instr != "" {
+		args["instructions"] = instr
+	}
+
+	text, err := m.callTool(ctx, "memory_consolidate", args)
 	if err != nil {
 		return MemorySyncResult{Available: false}, err
 	}
@@ -84,12 +123,21 @@ func (m *MCPMemoryClient) Consolidate(ctx context.Context, payload map[string]an
 	return res, nil
 }
 
-// AutoImprove invokes the MCP `memory_auto_improve` tool on ai-memory.
-func (m *MCPMemoryClient) AutoImprove(ctx context.Context, payload map[string]any) (MemorySyncResult, error) {
+// AutoImprove invokes the MCP `memory_auto_improve` tool using the server's schema
+// (`session_id`, `min_confidence`).
+func (m *MCPMemoryClient) AutoImprove(ctx context.Context, params AutoImproveParams) (MemorySyncResult, error) {
 	if !m.Configured() {
 		return MemorySyncResult{Available: false, Summary: "ai-memory not configured"}, nil
 	}
-	text, err := m.callTool(ctx, "memory_auto_improve", payload)
+	args := make(map[string]any)
+	if sid := strings.TrimSpace(params.SessionID); sid != "" {
+		args["session_id"] = sid
+	}
+	if params.MinConfidence != nil && *params.MinConfidence > 0 {
+		args["min_confidence"] = *params.MinConfidence
+	}
+
+	text, err := m.callTool(ctx, "memory_auto_improve", args)
 	if err != nil {
 		return MemorySyncResult{Available: false}, err
 	}
@@ -102,16 +150,43 @@ func (m *MCPMemoryClient) AutoImprove(ctx context.Context, payload map[string]an
 	return res, nil
 }
 
-// StorePreference persists an approved preference or rule to ai-memory via `memory_store`.
-func (m *MCPMemoryClient) StorePreference(ctx context.Context, kind, text string) error {
-	if !m.Configured() || strings.TrimSpace(text) == "" {
+// WritePage persists an approved rule, preference, or operational note into the ai-memory wiki
+// via the `memory_write_page` MCP tool (`path`, `body`, optional `workspace`, `project`, `kind`, `expires_at`).
+func (m *MCPMemoryClient) WritePage(ctx context.Context, params WritePageParams) error {
+	if !m.Configured() {
 		return nil
 	}
-	_, err := m.callTool(ctx, "memory_store", map[string]any{
-		"category": kind,
-		"content":  strings.TrimSpace(text),
-		"source":   "aegys-evolution-loop",
-	})
+	pagePath := strings.TrimSpace(params.Path)
+	body := strings.TrimSpace(params.Body)
+	if pagePath == "" || body == "" {
+		return fmt.Errorf("ai-memory memory_write_page requires non-empty path and body")
+	}
+
+	args := map[string]any{
+		"path": pagePath,
+		"body": body,
+	}
+	if ws := strings.TrimSpace(params.Workspace); ws != "" {
+		args["workspace"] = ws
+	} else if ws := strings.TrimSpace(m.Workspace); ws != "" {
+		args["workspace"] = ws
+	}
+	if proj := strings.TrimSpace(params.Project); proj != "" {
+		args["project"] = proj
+	} else if proj := strings.TrimSpace(m.Project); proj != "" {
+		args["project"] = proj
+	}
+	if kind := strings.TrimSpace(params.Kind); kind != "" {
+		if len(kind) > 64 {
+			kind = kind[:64]
+		}
+		args["kind"] = kind
+	}
+	if exp := strings.TrimSpace(params.ExpiresAt); exp != "" {
+		args["expires_at"] = exp
+	}
+
+	_, err := m.callTool(ctx, "memory_write_page", args)
 	return err
 }
 

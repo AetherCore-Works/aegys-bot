@@ -74,15 +74,44 @@ func TestConsolidationWithOllamaWorkerAndMCPAIMemory(t *testing.T) {
 
 		switch req.Params.Name {
 		case "memory_consolidate":
+			// Strictly validate real ai-memory schema keys (session_id, multi_page, instructions)
+			for k := range req.Params.Arguments {
+				if k != "session_id" && k != "multi_page" && k != "instructions" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Consolidated 3 memories"}]}}`))
 		case "memory_auto_improve":
+			// Strictly validate real ai-memory schema keys (session_id, min_confidence)
+			for k := range req.Params.Arguments {
+				if k != "session_id" && k != "min_confidence" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
 			// Exercise SSE response parsing (text/event-stream)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"suggestions\\\":[{\\\"kind\\\":\\\"preference\\\",\\\"title\\\":\\\"Responder sempre em portugues direto\\\",\\\"rationale\\\":\\\"Baseado em feedback recorrente\\\",\\\"rule_text\\\":\\\"Responda sempre em portugues claro e objetivo.\\\"}]}\"}]}}\n\n"))
-		case "memory_store":
+		case "memory_write_page":
+			// Strictly validate real ai-memory memory_write_page schema (required: path, body)
+			pathVal, _ := req.Params.Arguments["path"].(string)
+			bodyVal, _ := req.Params.Arguments["body"].(string)
+			if pathVal == "" || !strings.HasPrefix(bodyVal, "# ") {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for k := range req.Params.Arguments {
+				switch k {
+				case "workspace", "project", "path", "body", "kind", "expires_at":
+				default:
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"stored"}]}}`))
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"page written"}]}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -181,10 +210,10 @@ func TestConsolidationWithOllamaWorkerAndMCPAIMemory(t *testing.T) {
 	}
 
 	mcpMu.Lock()
-	cStore := calledTools["memory_store"]
+	cWrite := calledTools["memory_write_page"]
 	mcpMu.Unlock()
-	if cStore != 1 {
-		t.Fatalf("expected memory_store=1 after approving preference, got %d", cStore)
+	if cWrite != 1 {
+		t.Fatalf("expected memory_write_page=1 after approving preference, got %d", cWrite)
 	}
 
 	// Reload persisted state from disk and verify learned rule & command survived restart

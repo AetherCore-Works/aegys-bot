@@ -59,6 +59,10 @@ flowchart LR
   - `POST /api/v1/notify`: Authenticated outbound notification endpoint for scripts, homelab monitors, and CI pipelines — recipients receive alerts without gaining inbound command access.
 - **Zero-Token Developer Sandbox (`--dev-cli`):**
   - Contributors can clone and test RBAC, commands, and channel formatting in seconds with zero API keys or external servers.
+- **Self-Improving Evolution Loop (`ENABLE_EVOLUTION=true`):**
+  - **Telemetry & Feedback Capture:** Records most-used slash commands, execution failures, repeated AI prompts, and explicit user corrections (`/feedback up|down|<note>`).
+  - **Off-Peak Nightly Consolidation:** Runs automatically at `EVOLUTION_CONSOLIDATE_HOUR` (default `03:00`) using local `ollama-worker` (with deterministic fallback) + optional MCP `ai-memory` (`memory_consolidate` / `memory_auto_improve`) to synthesize preferences, prompt refinements, error mitigations, and new Fast-Path shortcuts for frequently repeated AI prompts.
+  - **1-Click Chat Approvals:** Delivers interactive `Approve` / `Reject` buttons on Discord & Telegram (`/evolution` or proactively after nightly consolidation); approving a shortcut activates the new `/command` live without restarting Aegys.
 
 ---
 
@@ -111,6 +115,9 @@ curl http://127.0.0.1:8090/healthz
 | :--- | :--- | :--- | :--- |
 | `GET` | `/healthz` | None | Health status, active AI backend, and enabled channels |
 | `POST` | `/api/v1/notify` | `Bearer <AEGYS_API_SECRET>` | Send outbound notifications (`platform`, `recipient`, `text`) |
+| `GET` | `/api/v1/evolution/report` | `Bearer <AEGYS_API_SECRET>` | Fetch telemetry summary, active learned rules/commands, and evolution proposals |
+| `POST` | `/api/v1/evolution/consolidate` | `Bearer <AEGYS_API_SECRET>` | Trigger an off-peak consolidation cycle (`ollama-worker` + MCP `ai-memory`) |
+| `POST` | `/api/v1/evolution/proposals/{id}/{action}` | `Bearer <AEGYS_API_SECRET>` | Approve or reject an evolution proposal (`action`: `approve` \| `reject`) |
 | `POST` | `/webhooks/whatsapp` | `X-Webhook-Secret` (optional) | Inbound WhatsApp webhook for Evolution API v2 or generic driver |
 | `POST` | `/webhooks/telegram` | `X-Telegram-Bot-Api-Secret-Token` | Inbound Telegram webhook (when `TELEGRAM_MODE=webhook`) |
 | `POST` | `/api/v1/dev/simulate` | Enabled when `ENABLE_MOCK=true` | Simulate inbound messages and inspect formatted channel output |

@@ -19,6 +19,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/rbac"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
+	"github.com/AetherCore-Works/aegys-bot/packages/scraper"
 )
 
 func TestNotifyAndDevSimulateEndpoints(t *testing.T) {
@@ -386,5 +387,104 @@ func TestEvolutionRESTEndpoints(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"approved_count":1`) {
 		t.Fatalf("unexpected evolution report: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestScraperRESTEndpointsAndReaderUI(t *testing.T) {
+	pageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><title>Aegys Docs</title></head><body><main><h1>Aegys Docs</h1><p>Clean markdown extraction works end to end.</p></main></body></html>`))
+	}))
+	defer pageSrv.Close()
+
+	cfg := config.Settings{
+		BotName:       "Aegys",
+		APISecret:     "reader-secret",
+		AIBackend:     "mock",
+		EnableScraper: true,
+	}
+	guard := rbac.New([]string{"mock:admin"}, nil, true)
+	rt := router.New(cfg.BotName, guard, backend.NewMock(), nil)
+	reg := channels.NewRegistry()
+	reg.Register(mock.NewAdapter())
+
+	// 0. Disabled scraper returns 403 on /reader and /api/v1/scraper/status
+	disabledSrv := &Server{Cfg: cfg, Router: rt, Registry: reg}
+	disabledMux := disabledSrv.Routes()
+	rec := httptest.NewRecorder()
+	disabledMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/reader", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on disabled /reader, got %d", rec.Code)
+	}
+
+	// 1. Default strict SSRF scraper rejects localhost with 403 and enforces Bearer auth
+	strictScraper := scraper.New(scraper.Config{})
+	srv := &Server{Cfg: cfg, Router: rt, Registry: reg, Scraper: strictScraper}
+	mux := srv.Routes()
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"scraper_enabled":true`) {
+		t.Fatalf("expected scraper_enabled:true on /healthz, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/reader", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Aegys Link Reader") {
+		t.Fatalf("expected 200 HTML for /reader, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scraper/status", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token on /api/v1/scraper/status, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/scraper/read", strings.NewReader(`{"url":"http://127.0.0.1:8088"}`))
+	req.Header.Set("Authorization", "Bearer reader-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 SSRF blocked on localhost, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Test-enabled scraper fetches httptest server and returns result + prompt_context + ai_reply
+	testScraper := scraper.New(scraper.Config{AllowPrivateNetworksForTests: true})
+	srv.Scraper = testScraper
+	mux = srv.Routes()
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/scraper/status", nil)
+	req.Header.Set("Authorization", "Bearer reader-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"timeout_sec"`) {
+		t.Fatalf("unexpected /api/v1/scraper/status: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/scraper/read", strings.NewReader(`{"url":"`+pageSrv.URL+`","prompt":"resuma"}`))
+	req.Header.Set("Authorization", "Bearer reader-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/v1/scraper/read, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Aegys Docs") || !strings.Contains(body, `"prompt_context"`) || !strings.Contains(body, `"ai_reply"`) {
+		t.Fatalf("unexpected /api/v1/scraper/read body: %s", body)
+	}
+
+	// 3. Dedicated async /api/v1/scraper/ask endpoint (auth + success)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/scraper/ask", strings.NewReader(`{"prompt_context":"x","prompt":"y"}`)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token on /api/v1/scraper/ask, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/scraper/ask", strings.NewReader(`{"prompt_context":"[Web Page Context]\nTitle: Aegys Docs","prompt":"resuma"}`))
+	req.Header.Set("Authorization", "Bearer reader-secret")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ai_reply"`) {
+		t.Fatalf("unexpected /api/v1/scraper/ask response: %d %s", rec.Code, rec.Body.String())
 	}
 }

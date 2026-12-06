@@ -27,6 +27,7 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
 	"github.com/AetherCore-Works/aegys-bot/internal/server"
 	"github.com/AetherCore-Works/aegys-bot/internal/utcp"
+	"github.com/AetherCore-Works/aegys-bot/packages/scraper"
 )
 
 func main() {
@@ -85,6 +86,23 @@ func main() {
 			haCat = &homeassistant.Catalog{}
 		}
 		rt.SetHomeAssistant(homeassistant.NewClient(cfg.HomeAssistantURL, cfg.HomeAssistantToken), haCat)
+	}
+
+	var webScraper *scraper.Scraper
+	if cfg.EnableScraper {
+		webScraper = scraper.New(scraper.Config{
+			Timeout:                   time.Duration(cfg.ScraperTimeoutSeconds) * time.Second,
+			MaxBodyBytes:              cfg.ScraperMaxBodyBytes,
+			MaxMarkdownChars:          cfg.ScraperMaxMarkdownChars,
+			RateLimitPerMinute:        cfg.ScraperRateLimitPerMin,
+			RateLimitPerHostPerMinute: cfg.ScraperRateLimitPerHost,
+			EnableHeadless:            cfg.ScraperEnableHeadless,
+			HeadlessBin:               cfg.ScraperHeadlessBin,
+			HeadlessScript:            cfg.ScraperHeadlessScript,
+		})
+		rt.SetScraper(webScraper)
+		log.Printf("[aegys] optional packages/scraper enabled (timeout=%ds, max_bytes=%d, headless=%v)",
+			cfg.ScraperTimeoutSeconds, cfg.ScraperMaxBodyBytes, cfg.ScraperEnableHeadless)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -208,6 +226,7 @@ func main() {
 		Registry:  registry,
 		Sentinel:  sentinelEngine,
 		Evolution: evoEngine,
+		Scraper:   webScraper,
 		WhatsApp:  waAdapter,
 		Telegram:  tgAdapter,
 	}

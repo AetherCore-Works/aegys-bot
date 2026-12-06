@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,10 +23,14 @@ import (
 	"github.com/AetherCore-Works/aegys-bot/internal/format"
 	"github.com/AetherCore-Works/aegys-bot/internal/router"
 	"github.com/AetherCore-Works/aegys-bot/internal/sentinel"
+	"github.com/AetherCore-Works/aegys-bot/packages/scraper"
 )
 
 //go:embed dashboard.html
 var dashboardHTML []byte
+
+//go:embed reader.html
+var readerHTML []byte
 
 type sentinelObserver interface {
 	ObserveMessage(ctx context.Context, msg sentinel.ObservedMessage, notify bool) []sentinel.WatchMatch
@@ -45,13 +50,14 @@ type whatsappObservedParser interface {
 	ParseWebhookObserved(body []byte) (whatsapp.GroupMessage, bool, error)
 }
 
-// Server exposes health, inbound webhooks, outbound notification API, sentinel, evolution, and dev simulator endpoints.
+// Server exposes health, inbound webhooks, outbound notification API, sentinel, evolution, optional scraper/reader UI, and dev simulator endpoints.
 type Server struct {
 	Cfg       config.Settings
 	Router    *router.Router
 	Registry  *channels.Registry
 	Sentinel  router.SentinelController
 	Evolution *evolution.Engine
+	Scraper   *scraper.Scraper
 	WhatsApp  *whatsapp.Adapter
 	Telegram  *telegram.Adapter
 }
@@ -67,6 +73,7 @@ func (s *Server) Routes() *http.ServeMux {
 			"channels":          s.Registry.EnabledPlatforms(),
 			"sentinel_enabled":  s.Sentinel != nil,
 			"evolution_enabled": s.Evolution != nil,
+			"scraper_enabled":   s.Scraper != nil,
 		})
 	})
 
@@ -676,6 +683,129 @@ func (s *Server) Routes() *http.ServeMux {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+	})
+
+	// Optional Web Scraper & Link Reader UI + REST API (packages/scraper, enabled via ENABLE_SCRAPER=true)
+	mux.HandleFunc("GET /reader", func(w http.ResponseWriter, r *http.Request) {
+		if s.Scraper == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "link reader is disabled (set ENABLE_SCRAPER=true)"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(readerHTML)
+	})
+
+	mux.HandleFunc("GET /api/v1/scraper/status", func(w http.ResponseWriter, r *http.Request) {
+		if !verifyBearer(r.Header.Get("Authorization"), s.Cfg.APISecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing bearer token"})
+			return
+		}
+		if s.Scraper == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "scraper is disabled (set ENABLE_SCRAPER=true)"})
+			return
+		}
+		lim := s.Scraper.ConfigSnapshot()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true,
+			"limits": map[string]any{
+				"timeout_sec":         int(lim.Timeout.Seconds()),
+				"max_body_bytes":      lim.MaxBodyBytes,
+				"max_markdown_chars":  lim.MaxMarkdownChars,
+				"rate_limit_per_min":  lim.RateLimitPerMinute,
+				"rate_limit_per_host": lim.RateLimitPerHostPerMinute,
+				"headless_enabled":    lim.EnableHeadless,
+				"ssrf_guard":          !lim.AllowPrivateNetworksForTests,
+			},
+		})
+	})
+
+	mux.HandleFunc("POST /api/v1/scraper/read", func(w http.ResponseWriter, r *http.Request) {
+		if !verifyBearer(r.Header.Get("Authorization"), s.Cfg.APISecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing bearer token"})
+			return
+		}
+		if s.Scraper == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "scraper is disabled (set ENABLE_SCRAPER=true)"})
+			return
+		}
+		var body struct {
+			URL    string `json:"url"`
+			Prompt string `json:"prompt,omitempty"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+			return
+		}
+		res, err := s.Scraper.Fetch(r.Context(), body.URL)
+		if err != nil {
+			status := http.StatusBadGateway
+			switch {
+			case errors.Is(err, scraper.ErrSSRFBlocked):
+				status = http.StatusForbidden
+			case errors.Is(err, scraper.ErrInvalidURL):
+				status = http.StatusBadRequest
+			case errors.Is(err, scraper.ErrPayloadTooLarge):
+				status = http.StatusRequestEntityTooLarge
+			case errors.Is(err, scraper.ErrRateLimited):
+				status = http.StatusTooManyRequests
+			case errors.Is(err, scraper.ErrTimeout):
+				status = http.StatusGatewayTimeout
+			}
+			writeJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+
+		promptContext := scraper.FormatForPrompt(res, 10000)
+		respPayload := map[string]any{
+			"ok":             true,
+			"result":         res,
+			"prompt_context": promptContext,
+		}
+		if q := strings.TrimSpace(body.Prompt); q != "" && s.Router != nil {
+			if reply, aiErr := s.Router.AskDirect(r.Context(), "api-reader", promptContext+"\n\nUser instruction:\n"+q); aiErr == nil && reply != "" {
+				respPayload["ai_reply"] = reply
+			} else if aiErr != nil {
+				respPayload["ai_error"] = aiErr.Error()
+			}
+		}
+		writeJSON(w, http.StatusOK, respPayload)
+	})
+
+	// Async AI question endpoint against already-extracted prompt_context (keeps /reader extraction instant).
+	mux.HandleFunc("POST /api/v1/scraper/ask", func(w http.ResponseWriter, r *http.Request) {
+		if !verifyBearer(r.Header.Get("Authorization"), s.Cfg.APISecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing bearer token"})
+			return
+		}
+		if s.Scraper == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "scraper is disabled (set ENABLE_SCRAPER=true)"})
+			return
+		}
+		if s.Router == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "AI router not configured"})
+			return
+		}
+		var body struct {
+			PromptContext string `json:"prompt_context"`
+			Prompt        string `json:"prompt"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+			return
+		}
+		q := strings.TrimSpace(body.Prompt)
+		ctxText := strings.TrimSpace(body.PromptContext)
+		if q == "" || ctxText == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt_context and prompt are required"})
+			return
+		}
+		reply, aiErr := s.Router.AskDirect(r.Context(), "api-reader", ctxText+"\n\nUser instruction:\n"+q)
+		if aiErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": aiErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ai_reply": reply})
 	})
 
 	// Local Developer Simulator (active only when ENABLE_MOCK=true)

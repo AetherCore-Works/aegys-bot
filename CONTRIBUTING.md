@@ -17,6 +17,25 @@ go test -race ./...
 go run ./cmd/aegys --dev-cli
 ```
 
+### Running the tests without a local Go install
+
+Docker with Compose v2 is the only requirement.
+
+```bash
+docker compose -f compose.test.yaml run --rm test
+```
+
+This runs `go test -race -cover ./...` in the official `golang:1.26` image, the same command CI runs, and works the same from PowerShell, cmd, Git Bash, Linux and macOS shells.
+
+Any command can follow the service name to override the default, so contributors without Go can also run the other checks CI runs:
+
+```bash
+docker compose -f compose.test.yaml run --rm test go vet ./...
+docker compose -f compose.test.yaml run --rm test go build ./...
+```
+
+The second command compiles every package (`GOFLAGS=-buildvcs=false` in the service is what lets it build from the bind mount), and `docker build .` remains the way to produce the static release binary through the Dockerfile. The first run downloads the image and the Go modules, and later runs reuse the named volumes `go-mod-cache` and `go-build-cache`. `docker compose -f compose.test.yaml down -v` removes those cache volumes. `CGO_ENABLED=1` in the test service is there only because the race detector needs cgo, while the release binary is still built with `CGO_ENABLED=0` (Dockerfile and the CI build step), so the product stays CGO-free.
+
 ## Project Layout & Docs
 
 See the authoritative **Repository Map** in [AGENTS.md](AGENTS.md) and the full documentation/ADR catalog in [docs/INDEX.md](docs/INDEX.md).
@@ -37,7 +56,7 @@ See the authoritative **Repository Map** in [AGENTS.md](AGENTS.md) and the full 
 
 1. Create a feature branch from `main` (`feat/...`, `fix/...`, `docs/...`).
 2. Keep commit messages and PR descriptions in English.
-3. Ensure `go vet ./...` and `go test -race ./...` pass locally before opening a PR.
+3. Ensure `go vet ./...` and `go test -race ./...` pass before opening a PR, either with a local Go toolchain or with the container commands above.
 
 ## Safe Sandboxing (`ai-jail` + `compose.sandbox.yaml`)
 

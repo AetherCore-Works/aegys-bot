@@ -102,6 +102,17 @@ type Settings struct {
 	EvolutionAIMemoryToken    string
 	EvolutionConsolidateHour  int
 	EvolutionMinPromptRepeats int
+
+	// Optional Web Scraper & Link Reader (packages/scraper)
+	EnableScraper           bool
+	ScraperTimeoutSeconds   int
+	ScraperMaxBodyBytes     int64
+	ScraperMaxMarkdownChars int
+	ScraperRateLimitPerMin  int
+	ScraperRateLimitPerHost int
+	ScraperEnableHeadless   bool
+	ScraperHeadlessBin      string
+	ScraperHeadlessScript   string
 }
 
 // Load reads an optional .env file (without overriding existing OS env vars) and returns Settings.
@@ -129,6 +140,26 @@ func Load(dotenvPath string) Settings {
 	ollamaURL := strings.TrimRight(envOr("OLLAMA_URL", "http://127.0.0.1:11434"), "/")
 	ollamaModel := envOr("OLLAMA_MODEL", "qwen3:8b")
 	dmOnly := boolEnv("DM_ONLY", true)
+	scraperTimeout, err := strconv.Atoi(envOr("SCRAPER_TIMEOUT_SECONDS", "12"))
+	if err != nil || scraperTimeout <= 0 {
+		scraperTimeout = 12
+	}
+	scraperMaxBody, err := strconv.ParseInt(envOr("SCRAPER_MAX_BODY_BYTES", "2097152"), 10, 64)
+	if err != nil || scraperMaxBody <= 0 {
+		scraperMaxBody = 2 << 20
+	}
+	scraperMaxMD, err := strconv.Atoi(envOr("SCRAPER_MAX_MARKDOWN_CHARS", "16000"))
+	if err != nil || scraperMaxMD <= 0 {
+		scraperMaxMD = 16000
+	}
+	scraperRateMin, err := strconv.Atoi(envOr("SCRAPER_RATE_LIMIT_PER_MIN", "20"))
+	if err != nil || scraperRateMin <= 0 {
+		scraperRateMin = 20
+	}
+	scraperRateHost, err := strconv.Atoi(envOr("SCRAPER_RATE_LIMIT_PER_HOST", "6"))
+	if err != nil || scraperRateHost <= 0 {
+		scraperRateHost = 6
+	}
 
 	return Settings{
 		Host:             envOr("AEGYS_HOST", "127.0.0.1"),
@@ -213,6 +244,16 @@ func Load(dotenvPath string) Settings {
 		EvolutionAIMemoryToken:    strings.TrimSpace(os.Getenv("EVOLUTION_AI_MEMORY_TOKEN")),
 		EvolutionConsolidateHour:  consolidateHour,
 		EvolutionMinPromptRepeats: minPromptRepeats,
+
+		EnableScraper:           boolEnv("ENABLE_SCRAPER", false),
+		ScraperTimeoutSeconds:   scraperTimeout,
+		ScraperMaxBodyBytes:     scraperMaxBody,
+		ScraperMaxMarkdownChars: scraperMaxMD,
+		ScraperRateLimitPerMin:  scraperRateMin,
+		ScraperRateLimitPerHost: scraperRateHost,
+		ScraperEnableHeadless:   boolEnv("SCRAPER_ENABLE_HEADLESS", false),
+		ScraperHeadlessBin:      envOr("SCRAPER_HEADLESS_BIN", "node"),
+		ScraperHeadlessScript:   envOr("SCRAPER_HEADLESS_SCRIPT", "packages/scraper/headless.mjs"),
 	}
 }
 

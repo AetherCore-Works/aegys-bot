@@ -31,13 +31,14 @@ docker compose -f compose.sandbox.yaml up --build
 - `internal/backend/` — Pluggable AI/ops backends (`agygateway`, `ollama`, `openai`, `mock`).
 - `internal/channels/` — Channel adapters (`discord`, `telegram`, `whatsapp`, `mock`).
 - `internal/format/` — Per-channel Markdown formatting and line-aware message chunking.
-- `internal/server/` — HTTP server (`/healthz`, `/api/v1/notify`, `/webhooks/*`, `/api/v1/dev/simulate`).
+- `internal/server/` — HTTP server (`/healthz`, `/dashboard`, `/reader`, `/api/v1/notify`, `/api/v1/scraper/*`, `/webhooks/*`, `/api/v1/dev/simulate`).
 - `internal/utcp/` — Generic UTCP runtime (`manual.go`, `executor.go`, `agent.go`) with 2-stage progressive discovery.
 - `internal/devhub/` — GitHub webhook handler and `/gh` Fast-Path integration.
 - `internal/disbox/` — Disbox REST client for Fast-Path media/queue commands.
 - `internal/ollama/` — Shared local Ollama HTTP worker client for zero-cloud-cost background inference.
 - `internal/sentinel/` — Optional scheduled monitoring engine (`price`, `jobs`, `github`, `briefing`), SSRF-guarded collectors, and passive multi-channel Watchlist radar.
 - `internal/evolution/` — Optional self-improving evolution loop (telemetry capture, off-peak consolidation via `internal/ollama` + MCP `ai-memory`, and 1-click chat proposals).
+- `packages/scraper/` — Optional standalone pure-Go web scraper & link reader (quote-aware Readability HTML-to-Markdown + image extractor, mandatory SSRF/timeout/payload/rate-limit guardrails, and opt-in Node/Playwright SPA fallback).
 - `scripts/` — Deployment helpers (`deploy-rpi.sh`) and host-side optional Playwright helper (`sentinel-playwright.mjs`).
 - `docs/` — Documentation index (`docs/INDEX.md`) and Architecture Decision Records (`docs/adr/`).
 

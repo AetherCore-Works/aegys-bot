@@ -87,7 +87,7 @@ Each task was committed atomically:
 1. **Task 1: Pin Go files to LF and make the first file gofmt-clean** - `80742de` (style)
 2. **Task 2: Make the remaining drifted files gofmt-clean** - `183761c` (style)
 
-**Code commits (Delivery step 2 picks exactly these, oldest first):** `80742de`, `183761c`
+**Code commits (Delivery step 2 picks exactly these, oldest first):** `80742de`, `183761c`, `106fe6a`
 
 **Plan metadata:** the `docs(01-02)` commit that adds this SUMMARY and the planning state files.
 
@@ -127,7 +127,7 @@ None beyond the plan: the LF rule is scoped to `*.go` only.
 
 ## Deviations from Plan
 
-None - plan executed exactly as written. No further file needed formatting, though that can only be confirmed by a real gofmt run (pending, see above).
+1. **Router struct alignment (gofmt follow-up after main moved).** Later changes on `main` added fields to the `Router` struct in `internal/router/router.go`, leaving its second field block (`mu` through `disbox`) one column short of the `evolution` field. Commit `106fe6a` (`style(01-02): gofmt-align Router struct fields`) pads those six names to the block's column; `git diff -w` is empty. Like the rest of the sweep it was aligned by hand, so the `gofmt -l .` merge precondition still applies.
 
 ## Issues Encountered
 

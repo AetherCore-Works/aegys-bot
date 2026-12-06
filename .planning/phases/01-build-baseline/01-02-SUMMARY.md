@@ -87,7 +87,7 @@ Each task was committed atomically:
 1. **Task 1: Pin Go files to LF and make the first file gofmt-clean** - `80742de` (style)
 2. **Task 2: Make the remaining drifted files gofmt-clean** - `183761c` (style)
 
-**Code commits (Delivery step 2 picks exactly these, oldest first):** `80742de`, `183761c`, `106fe6a`
+**Code commits (Delivery step 2 picks exactly these, oldest first):** `80742de`, `183761c`, `106fe6a`, `61c440d`
 
 **Plan metadata:** the `docs(01-02)` commit that adds this SUMMARY and the planning state files.
 
@@ -128,6 +128,8 @@ None beyond the plan: the LF rule is scoped to `*.go` only.
 ## Deviations from Plan
 
 1. **Router struct alignment (gofmt follow-up after main moved).** Later changes on `main` added fields to the `Router` struct in `internal/router/router.go`, leaving its second field block (`mu` through `disbox`) one column short of the `evolution` field. Commit `106fe6a` (`style(01-02): gofmt-align Router struct fields`) pads those six names to the block's column; `git diff -w` is empty. Like the rest of the sweep it was aligned by hand, so the `gofmt -l .` merge precondition still applies.
+
+2. **Files from later `main` merges (gofmt run on CI).** A temporary CI job ran `gofmt -l .` with Go 1.26.11 on the PR head (`72a7589`) and listed seven files that arrived on `main` after the sweep was planned: `internal/channels/whatsapp/evolution.go`, `internal/evolution/types.go`, `internal/router/evolution_test.go`, `internal/sentinel/engine.go`, `internal/sentinel/state.go`, `internal/sentinel/types.go` and `internal/sentinel/watcher.go`. Commit `61c440d` (`style(01-02): gofmt-align fields and comments in Sentinel, evolution and WhatsApp code`) applies the exact `gofmt -d` output from that run: field, tag and comment alignment plus one missing blank line before `ObserveMessage`. `git diff -w --ignore-blank-lines` is empty. The `gofmt -l .` merge precondition is re-run on the new head.
 
 ## Issues Encountered
 

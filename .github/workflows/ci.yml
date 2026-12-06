@@ -41,3 +41,13 @@ jobs:
             | tar -xz -C "$RUNNER_TEMP" gitleaks
       - name: Scan repository for secrets
         run: '"$RUNNER_TEMP/gitleaks" detect --source . --redact --no-banner'
+
+  container-runner-proof:
+    name: Temporary - container test runner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate compose file
+        run: docker compose -f compose.test.yaml config -q
+      - name: Run test suite in the container
+        run: docker compose -f compose.test.yaml run --rm test

@@ -176,6 +176,32 @@ func TestFormatWatchSubcommands(t *testing.T) {
 	}
 }
 
+func TestFormatReadSlashCommand(t *testing.T) {
+	urlOnly := formatInteractionCommand("read", []interactionOption{
+		{Name: "url", Type: 3, Value: "https://go.dev/doc"},
+	})
+	if urlOnly != "/read https://go.dev/doc" {
+		t.Fatalf("unexpected url-only /read command: %q", urlOnly)
+	}
+
+	withPrompt := formatInteractionCommand("read", []interactionOption{
+		{Name: "url", Type: 3, Value: "https://go.dev/doc"},
+		{Name: "prompt", Type: 3, Value: "summarize in 3 bullets"},
+	})
+	if withPrompt != "/read https://go.dev/doc summarize in 3 bullets" {
+		t.Fatalf("unexpected /read command with prompt: %q", withPrompt)
+	}
+
+	// Ensure option order from Discord payload does not break URL-first parsing
+	reversed := formatInteractionCommand("read", []interactionOption{
+		{Name: "prompt", Type: 3, Value: "extract key takeaways"},
+		{Name: "url", Type: 3, Value: "https://example.com/article"},
+	})
+	if reversed != "/read https://example.com/article extract key takeaways" {
+		t.Fatalf("unexpected reversed /read command: %q", reversed)
+	}
+}
+
 func TestDiscordGuildMentionChatbot(t *testing.T) {
 	var mu sync.Mutex
 	var sentContent string

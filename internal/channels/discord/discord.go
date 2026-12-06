@@ -637,6 +637,24 @@ func (a *Adapter) RegisterSlashCommands(ctx context.Context) error {
 			},
 		},
 		{
+			"name":        "read",
+			"description": "Extract clean Markdown from a public URL (optional AI prompt)",
+			"options": []map[string]any{
+				{
+					"type":        3,
+					"name":        "url",
+					"description": "Public HTTP/HTTPS URL to read",
+					"required":    true,
+				},
+				{
+					"type":        3,
+					"name":        "prompt",
+					"description": "Optional question or instruction to run with page context",
+					"required":    false,
+				},
+			},
+		},
+		{
 			"name":        "ask",
 			"description": "Ask Aegys AI assistant",
 			"options": []map[string]any{{
@@ -1043,7 +1061,39 @@ func formatInteractionCommand(name string, options []interactionOption) string {
 		}
 		return strings.Join(parts, " ")
 	}
-	return cmd + " " + fmt.Sprint(options[0].Value)
+	if name == "read" {
+		var targetURL, prompt string
+		for _, opt := range options {
+			if opt.Value == nil {
+				continue
+			}
+			val := strings.TrimSpace(fmt.Sprint(opt.Value))
+			switch opt.Name {
+			case "url":
+				targetURL = val
+			case "prompt":
+				prompt = val
+			}
+		}
+		parts := []string{cmd}
+		if targetURL != "" {
+			parts = append(parts, targetURL)
+		}
+		if prompt != "" {
+			parts = append(parts, prompt)
+		}
+		return strings.Join(parts, " ")
+	}
+	parts := []string{cmd}
+	for _, opt := range options {
+		if opt.Value == nil {
+			continue
+		}
+		if val := strings.TrimSpace(fmt.Sprint(opt.Value)); val != "" {
+			parts = append(parts, val)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func (a *Adapter) handleInteractionCreate(ctx context.Context, raw json.RawMessage) {

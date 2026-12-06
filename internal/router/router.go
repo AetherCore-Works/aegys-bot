@@ -107,12 +107,12 @@ type Router struct {
 	sentinel  SentinelController
 	custom    map[string]CustomCommand
 
-	mu       sync.RWMutex
-	sessions map[string]string // "platform:chatID" -> conversationID
-	pending  map[string]pendingAction
-	store    *SessionStore
-	devhub   DevHubClient
-	disbox   DisboxClient
+	mu        sync.RWMutex
+	sessions  map[string]string // "platform:chatID" -> conversationID
+	pending   map[string]pendingAction
+	store     *SessionStore
+	devhub    DevHubClient
+	disbox    DisboxClient
 	utcp      *utcp.Registry
 	haClient  *homeassistant.Client
 	haCat     *homeassistant.Catalog

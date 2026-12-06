@@ -64,8 +64,8 @@ type ConfigFile struct {
 type JobConfig struct {
 	ID         string         `json:"id"`
 	Name       string         `json:"name"`
-	Type       string         `json:"type"`      // price | jobs | github | briefing
-	Schedule   string         `json:"schedule"`  // 5-field cron or @every 4h / @hourly / @daily / @morning
+	Type       string         `json:"type"`     // price | jobs | github | briefing
+	Schedule   string         `json:"schedule"` // 5-field cron or @every 4h / @hourly / @daily / @morning
 	Enabled    bool           `json:"enabled"`
 	Collector  string         `json:"collector,omitempty"` // http | script | playwright
 	UseLocalAI *bool          `json:"use_local_ai,omitempty"`
@@ -130,18 +130,18 @@ type PriceConfig struct {
 
 // JobSource defines a feed, JSON API, or scraped page for the Jobs Radar.
 type JobSource struct {
-	Name        string            `json:"name"`
-	URL         string            `json:"url"`
-	Format      string            `json:"format,omitempty"` // rss | atom | json | html (auto-detected if empty)
-	Collector   string            `json:"collector,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	ItemsPath   string            `json:"items_path,omitempty"`
-	TitlePath   string            `json:"title_path,omitempty"`
-	CompanyPath string            `json:"company_path,omitempty"`
-	URLPath     string            `json:"url_path,omitempty"`
-	SummaryPath string            `json:"summary_path,omitempty"`
-	LocationPath string           `json:"location_path,omitempty"`
-	Script      ScriptSpec        `json:"script,omitempty"`
+	Name         string            `json:"name"`
+	URL          string            `json:"url"`
+	Format       string            `json:"format,omitempty"` // rss | atom | json | html (auto-detected if empty)
+	Collector    string            `json:"collector,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	ItemsPath    string            `json:"items_path,omitempty"`
+	TitlePath    string            `json:"title_path,omitempty"`
+	CompanyPath  string            `json:"company_path,omitempty"`
+	URLPath      string            `json:"url_path,omitempty"`
+	SummaryPath  string            `json:"summary_path,omitempty"`
+	LocationPath string            `json:"location_path,omitempty"`
+	Script       ScriptSpec        `json:"script,omitempty"`
 }
 
 // JobsConfig configures the stack-aware Jobs Radar pipeline.
@@ -156,17 +156,17 @@ type JobsConfig struct {
 
 // GitHubConfig configures the GitHub Releases, PRs, Issues, and CVE Radar.
 type GitHubConfig struct {
-	APIBaseURL           string   `json:"api_base_url,omitempty"` // defaults to https://api.github.com
-	Repos                []string `json:"repos"`                  // e.g. ["golang/go", "AetherCore-Works/aegys-bot"]
-	WatchReleases        bool     `json:"watch_releases"`
-	WatchPRs             bool     `json:"watch_prs"`
-	WatchIssues          bool     `json:"watch_issues"`
-	WatchAdvisories      bool     `json:"watch_advisories"`
-	IssueLabels          []string `json:"issue_labels,omitempty"`
-	PRState              string   `json:"pr_state,omitempty"` // open | closed | all (default: open)
-	AdvisoryEcosystems   []string `json:"advisory_ecosystems,omitempty"`
-	AdvisoryMinSeverity  string   `json:"advisory_min_severity,omitempty"` // low | medium | high | critical
-	MaxItemsPerRepo      int      `json:"max_items_per_repo,omitempty"`
+	APIBaseURL          string   `json:"api_base_url,omitempty"` // defaults to https://api.github.com
+	Repos               []string `json:"repos"`                  // e.g. ["golang/go", "AetherCore-Works/aegys-bot"]
+	WatchReleases       bool     `json:"watch_releases"`
+	WatchPRs            bool     `json:"watch_prs"`
+	WatchIssues         bool     `json:"watch_issues"`
+	WatchAdvisories     bool     `json:"watch_advisories"`
+	IssueLabels         []string `json:"issue_labels,omitempty"`
+	PRState             string   `json:"pr_state,omitempty"` // open | closed | all (default: open)
+	AdvisoryEcosystems  []string `json:"advisory_ecosystems,omitempty"`
+	AdvisoryMinSeverity string   `json:"advisory_min_severity,omitempty"` // low | medium | high | critical
+	MaxItemsPerRepo     int      `json:"max_items_per_repo,omitempty"`
 }
 
 // NewsSource defines a feed or JSON source for the Morning Briefing pipeline.
@@ -186,14 +186,14 @@ type NewsSource struct {
 
 // BriefingConfig configures the Morning Briefing / Daily News TL;DR pipeline.
 type BriefingConfig struct {
-	Title                string       `json:"title,omitempty"`
-	Language             string       `json:"language,omitempty"` // e.g. "pt-BR" or "en"
-	Sources              []NewsSource `json:"sources"`
-	IncludeSentinelLogs  bool         `json:"include_sentinel_logs"`
-	DigestWindowHours    int          `json:"digest_window_hours,omitempty"` // defaults to 24
-	MaxItemsPerSource    int          `json:"max_items_per_source,omitempty"`
-	IncludeKeywords      []string     `json:"include_keywords,omitempty"`
-	ExcludeKeywords      []string     `json:"exclude_keywords,omitempty"`
+	Title               string       `json:"title,omitempty"`
+	Language            string       `json:"language,omitempty"` // e.g. "pt-BR" or "en"
+	Sources             []NewsSource `json:"sources"`
+	IncludeSentinelLogs bool         `json:"include_sentinel_logs"`
+	DigestWindowHours   int          `json:"digest_window_hours,omitempty"` // defaults to 24
+	MaxItemsPerSource   int          `json:"max_items_per_source,omitempty"`
+	IncludeKeywords     []string     `json:"include_keywords,omitempty"`
+	ExcludeKeywords     []string     `json:"exclude_keywords,omitempty"`
 }
 
 // RunResult captures the outcome of a single pipeline execution.

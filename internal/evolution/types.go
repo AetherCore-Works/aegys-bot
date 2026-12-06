@@ -149,24 +149,24 @@ type ConsolidationRun struct {
 
 // Report is the complete telemetry & evolution loop snapshot returned to chat and REST API consumers.
 type Report struct {
-	Enabled             bool               `json:"enabled"`
-	PendingCount        int                `json:"pending_count"`
-	ApprovedCount       int                `json:"approved_count"`
-	RejectedCount       int                `json:"rejected_count"`
-	TotalCommands       int                `json:"total_commands"`
-	TotalFailures       int                `json:"total_failures"`
-	FeedbackUp          int                `json:"feedback_up"`
-	FeedbackDown        int                `json:"feedback_down"`
-	FeedbackCorrections int                `json:"feedback_corrections"`
-	TopCommands         []CommandMetric    `json:"top_commands,omitempty"`
-	TopRepeatedPrompts  []PromptCluster    `json:"top_repeated_prompts,omitempty"`
-	RecentFailures      []FailureEvent     `json:"recent_failures,omitempty"`
-	ActiveRules         []LearnedRule      `json:"active_rules,omitempty"`
-	LearnedCommands     []LearnedCommand   `json:"learned_commands,omitempty"`
-	Proposals           []Proposal         `json:"proposals,omitempty"`
-	LastRun             *ConsolidationRun  `json:"last_run,omitempty"`
-	WorkerName          string             `json:"worker_name"`
-	WorkerOnline        bool               `json:"worker_online"`
-	AIMemoryConfigured  bool               `json:"ai_memory_configured"`
-	ConsolidateHour     int                `json:"consolidate_hour"`
+	Enabled             bool              `json:"enabled"`
+	PendingCount        int               `json:"pending_count"`
+	ApprovedCount       int               `json:"approved_count"`
+	RejectedCount       int               `json:"rejected_count"`
+	TotalCommands       int               `json:"total_commands"`
+	TotalFailures       int               `json:"total_failures"`
+	FeedbackUp          int               `json:"feedback_up"`
+	FeedbackDown        int               `json:"feedback_down"`
+	FeedbackCorrections int               `json:"feedback_corrections"`
+	TopCommands         []CommandMetric   `json:"top_commands,omitempty"`
+	TopRepeatedPrompts  []PromptCluster   `json:"top_repeated_prompts,omitempty"`
+	RecentFailures      []FailureEvent    `json:"recent_failures,omitempty"`
+	ActiveRules         []LearnedRule     `json:"active_rules,omitempty"`
+	LearnedCommands     []LearnedCommand  `json:"learned_commands,omitempty"`
+	Proposals           []Proposal        `json:"proposals,omitempty"`
+	LastRun             *ConsolidationRun `json:"last_run,omitempty"`
+	WorkerName          string            `json:"worker_name"`
+	WorkerOnline        bool              `json:"worker_online"`
+	AIMemoryConfigured  bool              `json:"ai_memory_configured"`
+	ConsolidateHour     int               `json:"consolidate_hour"`
 }

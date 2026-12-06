@@ -26,11 +26,11 @@ type EvolutionProvider struct {
 	APIKey   string
 	Client   *http.Client
 
-	mu           sync.Mutex
-	ownerNumber  string
-	sentIDs      map[string]time.Time
-	sentTexts    map[string]time.Time
-	seenInbound  map[string]time.Time
+	mu          sync.Mutex
+	ownerNumber string
+	sentIDs     map[string]time.Time
+	sentTexts   map[string]time.Time
+	seenInbound map[string]time.Time
 }
 
 func NewEvolutionProvider(baseURL, instance, apiKey string) *EvolutionProvider {

@@ -73,12 +73,12 @@ type DiscordFetcher interface {
 }
 
 var (
-	reURL            = regexp.MustCompile(`https?://[^\s<>)"']+`)
-	reCurrencyPrice  = regexp.MustCompile(`(?i)(R\$|US\$|\$|€|£)\s*([0-9]+(?:[.,][0-9]+)*)`)
-	rePorPrice       = regexp.MustCompile(`(?i)\b(?:por|no\s+pix|pix|a\s+vista|à\s+vista|saindo\s+por|apenas|s[oó])\b\s*(?:R\$|US\$|\$|€|£)?\s*([0-9]+(?:[.,][0-9]+)*)`)
-	reCoupon         = regexp.MustCompile(`(?i)(?:cupom|coupon|codigo|código)\s*[:\-]?\s*([A-Z0-9][A-Z0-9_-]{2,24})`)
-	reTgPostBlock    = regexp.MustCompile(`(?is)data-post="([^"]+)"(.*?)<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>`)
-	reSlugNonAlnum   = regexp.MustCompile(`[^a-z0-9]+`)
+	reURL           = regexp.MustCompile(`https?://[^\s<>)"']+`)
+	reCurrencyPrice = regexp.MustCompile(`(?i)(R\$|US\$|\$|€|£)\s*([0-9]+(?:[.,][0-9]+)*)`)
+	rePorPrice      = regexp.MustCompile(`(?i)\b(?:por|no\s+pix|pix|a\s+vista|à\s+vista|saindo\s+por|apenas|s[oó])\b\s*(?:R\$|US\$|\$|€|£)?\s*([0-9]+(?:[.,][0-9]+)*)`)
+	reCoupon        = regexp.MustCompile(`(?i)(?:cupom|coupon|codigo|código)\s*[:\-]?\s*([A-Z0-9][A-Z0-9_-]{2,24})`)
+	reTgPostBlock   = regexp.MustCompile(`(?is)data-post="([^"]+)"(.*?)<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>`)
+	reSlugNonAlnum  = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
 // AddWatchPrice creates or updates a product price-target watch rule.
@@ -559,6 +559,7 @@ func (e *Engine) ResolveDiscordChannel(ctx context.Context, guildHint, channelHi
 	}
 	return "", DiscordChannel{}, fmt.Errorf("não encontrei o canal `%s` em nenhum servidor conectado. Diga o nome do servidor ou mencione o canal com `#nome-do-canal`", channelHint)
 }
+
 // ObserveMessage silently inspects a message from any platform against configured WatchSources and WatchRules.
 // It NEVER replies back to the watched group/channel — matching alerts are sent to rule.NotifyTargets or DefaultNotify.
 func (e *Engine) ObserveMessage(ctx context.Context, msg ObservedMessage, notify bool) []WatchMatch {

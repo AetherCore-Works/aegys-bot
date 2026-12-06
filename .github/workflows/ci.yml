@@ -41,3 +41,18 @@ jobs:
             | tar -xz -C "$RUNNER_TEMP" gitleaks
       - name: Scan repository for secrets
         run: '"$RUNNER_TEMP/gitleaks" detect --source . --redact --no-banner'
+
+  gofmt-proof:
+    name: Temporary - gofmt check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+      - name: gofmt -l .
+        run: |
+          go version
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then echo "Unformatted files:"; echo "$out"; exit 1; fi
+          echo "gofmt -l . printed nothing"

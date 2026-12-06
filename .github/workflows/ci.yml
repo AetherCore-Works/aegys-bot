@@ -54,5 +54,5 @@ jobs:
         run: |
           go version
           out="$(gofmt -l .)"
-          if [ -n "$out" ]; then echo "Unformatted files:"; echo "$out"; exit 1; fi
+          if [ -n "$out" ]; then echo "Unformatted files:"; echo "$out"; echo "=====DIFF====="; gofmt -d . ; echo "=====END====="; exit 1; fi
           echo "gofmt -l . printed nothing"

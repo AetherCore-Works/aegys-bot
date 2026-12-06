@@ -14,7 +14,7 @@ type capturePromptBackend struct {
 	lastPrompt string
 }
 
-func (c *capturePromptBackend) Name() string                         { return "capture" }
+func (c *capturePromptBackend) Name() string                           { return "capture" }
 func (c *capturePromptBackend) Health(context.Context) (string, error) { return "ok", nil }
 func (c *capturePromptBackend) Ask(_ context.Context, req backend.AskRequest) (backend.AskResponse, error) {
 	c.lastPrompt = req.Prompt

@@ -68,8 +68,8 @@ type WatchRule struct {
 // WatchSource identifies a passively monitored group or channel.
 type WatchSource struct {
 	ID        string    `json:"id"`
-	Platform  string    `json:"platform"`        // whatsapp | discord | telegram | telegram-public
-	Target    string    `json:"target"`          // group JID, channel ID, or @channel
+	Platform  string    `json:"platform"` // whatsapp | discord | telegram | telegram-public
+	Target    string    `json:"target"`   // group JID, channel ID, or @channel
 	Name      string    `json:"name"`
 	Focus     string    `json:"focus,omitempty"` // all | job | price
 	Enabled   bool      `json:"enabled"`

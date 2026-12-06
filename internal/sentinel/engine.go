@@ -28,9 +28,9 @@ type Engine struct {
 
 	schedules map[string]Schedule
 
-	mu              sync.Mutex
-	running         map[string]bool
-	lastPublicScan  time.Time
+	mu             sync.Mutex
+	running        map[string]bool
+	lastPublicScan time.Time
 }
 
 // EngineOptions groups dependencies required to initialize a Sentinel Engine.

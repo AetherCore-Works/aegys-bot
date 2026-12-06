@@ -1,0 +1,2 @@
+# Keep Go sources LF on every platform so gofmt sees the same bytes as CI.
+*.go text eol=lf

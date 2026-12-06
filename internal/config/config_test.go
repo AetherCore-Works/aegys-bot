@@ -55,4 +55,8 @@ func TestLoadDefaultsAndDotEnv(t *testing.T) {
 	if !cfg.EnableSentinel || cfg.SentinelOllamaModel != "llama3.2:3b" || cfg.SentinelNotifyTargets != "discord:111" {
 		t.Fatalf("unexpected sentinel config load: %+v", cfg)
 	}
+	if cfg.EnableScraper || cfg.ScraperTimeoutSeconds != 12 || cfg.ScraperMaxBodyBytes != 2097152 || cfg.ScraperRateLimitPerMin != 20 || cfg.ScraperRateLimitPerHost != 6 {
+		t.Fatalf("unexpected scraper defaults: enabled=%v timeout=%d maxBody=%d rate=%d/%d",
+			cfg.EnableScraper, cfg.ScraperTimeoutSeconds, cfg.ScraperMaxBodyBytes, cfg.ScraperRateLimitPerMin, cfg.ScraperRateLimitPerHost)
+	}
 }

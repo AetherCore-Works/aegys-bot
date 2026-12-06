@@ -107,16 +107,17 @@ type Router struct {
 	sentinel  SentinelController
 	custom    map[string]CustomCommand
 
-	mu       sync.RWMutex
-	sessions map[string]string // "platform:chatID" -> conversationID
-	pending  map[string]pendingAction
-	store    *SessionStore
-	devhub   DevHubClient
-	disbox   DisboxClient
+	mu        sync.RWMutex
+	sessions  map[string]string // "platform:chatID" -> conversationID
+	pending   map[string]pendingAction
+	store     *SessionStore
+	devhub    DevHubClient
+	disbox    DisboxClient
 	utcp      *utcp.Registry
 	haClient  *homeassistant.Client
 	haCat     *homeassistant.Catalog
 	evolution EvolutionController
+	scraper   ScraperClient
 }
 
 // SetHomeAssistant attaches an optional Home Assistant client and entity catalog for /casa and /ha.
@@ -305,6 +306,8 @@ func (r *Router) dispatchCommand(ctx context.Context, msg InboundMessage, role r
 		return r.handleUTCP(ctx, role, arg)
 	case "/casa", "/ha":
 		return r.handleHomeAssistant(ctx, msg, role, arg)
+	case "/read":
+		return r.handleRead(ctx, msg, role, arg)
 	case "/ask":
 		if arg == "" {
 			return Response{Allowed: true, Path: "fast", Role: role.String(), Text: "Usage: `/ask <your prompt>`"}
@@ -1608,6 +1611,7 @@ func (r *Router) helpText(role rbac.Role) string {
 	b.WriteString("- `/whoami` — Show your platform ID and RBAC role\n")
 	b.WriteString("- `/reset` — Start a new AI conversation session\n")
 	b.WriteString("- `/feedback <up|down|note>` — Send feedback to evolution telemetry\n")
+	b.WriteString("- `/read <url> [question]` — Extract clean Markdown from a public URL (or ask AI with page context)\n")
 	if rbac.CanExecute(role, rbac.RoleAdmin) {
 		b.WriteString("- `/status` — Backend & host health check *(admin)*\n")
 		b.WriteString("- `/cockpit` — Host telemetry & container summary *(admin)*\n")
